@@ -1,0 +1,59 @@
+{
+  "name": "dsh-connect-doubao-cli",
+  "version": "0.5.0",
+  "private": true,
+  "description": "把本机豆包 CLI（doubao）接入 DeepSeek Harness：复用 CLI 登录态与账号额度，把豆包 CLI 里的模型注册成 DSH 的 LLM 供应商。",
+  "author": "pdkst.zhang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pdkst/dsh-connect-doubao-cli.git"
+  },
+  "homepage": "https://github.com/pdkst/dsh-connect-doubao-cli#readme",
+  "bugs": {
+    "url": "https://github.com/pdkst/dsh-connect-doubao-cli/issues"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "test": "node --test scripts/doubao-cli.test.mjs scripts/client.test.mjs scripts/checkin.test.mjs scripts/credit.test.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "doubao",
+    "doubao-cli",
+    "llm-provider"
+  ],
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.0"
+  }
+}

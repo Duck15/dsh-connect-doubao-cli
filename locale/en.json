@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "豆包CLI连接器",
+    "description": "Connects a locally signed-in 豆包 CLI (doubao) to DSH: registers the models available to the signed-in CLI account as an LLM provider, reusing the CLI login and quota, with a visual settings page and a daily automatic quota check-in."
+  }
+}

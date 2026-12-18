@@ -1,0 +1,8 @@
+# dsh-connect-doubao-cli 的组件插入补丁。
+#
+# 只插一个 Host 半区组件（lib/index.js），把本机豆包 CLI 的模型注册成 DSH 的
+# LLM 供应商。Client 半区（lib/client.js：设置页与输入框旁积分角标）由
+# package.json 的 dsh.client 声明后随宿主页面加载。
+- insert:
+    - id: dsh-connect-doubao-cli
+      name: dsh-connect-doubao-cli
