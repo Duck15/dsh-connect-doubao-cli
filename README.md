@@ -4,7 +4,7 @@
 
 - 模型目录实时来自 `doubao model list --json`（如 Auto、豆包 2.2 Turbo、豆包 2.1 Lite、DeepSeek V4、Kimi K3、GLM 5.4、Qwen 4 等，具体以账号实际返回为准）。
 - 每轮推理强度（low / medium / high / xhigh / max）直接映射为 `doubao --effort`，并带出 CLI 返回的默认强度。
-- 一次 DSH 模型调用 = 一次 `doubao -p <prompt> --output-format stream-json`；文本增量实时转成 DSH 的流式 chunk，执行途中的工具调用与工具结果以「思考」过程块实时显示在 DSH 对话里。
+- 一次 DSH 模型调用默认 = 一次 `doubao -p <prompt> --output-format stream-json`（稳定通道）；也可切换为 `doubao acp serve`（ACP 通道），把 DSH 工具集通过内置 stdio MCP server 注入豆包，让豆包真正调用 DSH 的工具。文本增量实时转成 DSH 的流式 chunk，执行途中的工具调用与工具结果以「思考」过程块实时显示。
 - 同一 DSH 会话通过 `--resume <session_id>` 续接豆包 CLI 会话，后续轮次只发最新用户消息；会话失效自动清绑定并用完整提示词重试一次。
 - 不需要 API Key，只复用本机 `doubao` CLI 的登录态；唯一运行时依赖是宿主同款的 `@deepseek-ai/schemastery`（用于导出可编辑配置 schema）。
 - 每日 **自动签到领额度**：每天定时（北京时间，默认 08:10）用本机豆包登录态打开官方活动页领取「每日签到」额度；启动时若今天还没签且已过签到时刻会尽快补签，设置页可查看今日状态并「立即签到」。
@@ -68,6 +68,9 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 | 调用参数 | `maxPromptChars` | `260000` | 压平提示词上限（字符），超出时保留最新对话并截断较早历史 |
 | 调用参数 | `conversationMode` | `per-session` | `per-session` 按 DSH 会话 `--resume`；`off` 每轮发完整压平历史 |
 | 调用参数 | `extraArgs` | `[]` | 追加给 CLI 的额外参数（高级用法，每个数组元素是一个独立参数） |
+| 工具调用（ACP） | `transport` | `stream-json` | 与豆包 CLI 的通信通道：`stream-json` = CLI 内部执行工具、DSH 工具不可调用（默认，稳定）；`acp` = 通过 ACP 把 DSH 工具注入豆包，豆包可真正调用 DSH 工具 |
+| 工具调用（ACP） | `toolBridgeEnabled` | `true` | 仅 `transport=acp` 有效：是否把 DSH 工具集通过内置 stdio MCP server 注入豆包 |
+| 工具调用（ACP） | `toolWhitelist` | `[]` | 工具白名单：留空暴露全部 DSH 工具；非空时仅暴露列出的工具名（如 `bash`、`read`） |
 | 模型目录 | `hiddenModelIds` | `[]` | 在 DSH 模型选择器里隐藏的模型（匹配 id 或名称）；留空全部显示；设置页的「模型列表」可直接勾选 |
 | 模型目录 | `modelRefreshMinutes` | `10` | 模型目录缓存有效期（1–1440 分钟） |
 | 模型目录 | `defaultContextWindow` | `256000` | CLI 不上报上下文窗口，目录统一用该值 |
@@ -127,7 +130,10 @@ npm test
 
 ## 工作原理与限制
 
-- **只产出文本与过程说明**：豆包 CLI 是自带工具循环的 Agent，不暴露裸模型接口，因此本适配器不会产生 DSH 的 `tool-call` 块，DSH 侧的工具不会被调用。需要读写文件、执行命令时由豆包 CLI 自己的工具完成，受 `permissionMode` 与 `workspace` 控制；这些工具调用和返回结果会作为 reasoning（「思考」）过程块实时显示在 DSH 对话里，不会混入回答正文，也不会带入下一轮历史。
+- **两种通道**：
+  - `transport=stream-json`（默认，稳定）：豆包 CLI 是自带工具循环的 Agent，工具由 CLI 内部完成，DSH 侧工具不会被调用；工具调用/结果作为 reasoning（「思考」）过程块显示，不混入正文、不带入下一轮历史。受 `permissionMode` 与 `workspace` 控制。
+  - `transport=acp`（灰度）：通过 `doubao acp serve` 的 ACP v1 通道，把 DSH 工具集以内置 stdio MCP server 注入豆包（`session/new` 的 `mcpServers`），**豆包可真正调用 DSH 的工具**（`bash`/`read`/`skill` 等，受 `toolWhitelist` 限制）。工具经 DSH 工具运行时执行并审批，结果回写豆包继续推理。工具过程仍以 reasoning 过程块展示（不产生需 DSH 引擎二次执行的 `tool-call` 块）。ACP 通道下会话续接用 `session/load`，失效自动清绑定并重发完整提示词。
+- **通道选择**：默认 `stream-json`；ACP 通道为新增能力，建议灰度验证后再切换。切换/回滚只需改 `transport` 配置，即时生效。
 - **额度**：调用走 `doubao` CLI 的登录账号，消耗豆包账号额度，与 DSH 内置 DeepSeek 账号计费无关。设置页与输入框角标展示的是豆包「天天领额度」活动页的累计积分（只读），不等于账户剩余可用额度；读取失败或没有数据时角标不显示。
 - **延迟**：每次调用都会启动一次 CLI 进程，冷启动通常需要数十秒，属 CLI 本身的启动开销。
 - **token 统计**：CLI 不上报 usage，DSH 里显示的 token 数由 `lib/adapter.js` 按字符数本地估算（CJK 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），仅用于上下文进度参考。
@@ -147,6 +153,11 @@ lib/checkin.js           每日签到调度、状态落盘与本机 Cookie 自�
 lib/checkin-browser.js   无头 Chrome（CDP 管道）打开官方活动页执行签到
 lib/checkin-utils.js     签到模块共用的 Cookie 小工具
 lib/credit.js            账号积分读取、缓存与刷新（优先当日签到结果，其次缓存，最后无头浏览器只读活动页）
+lib/acp-client.js        ACP v1 JSON-RPC 客户端（握手/会话/事件归一化/权限/超时）
+lib/acp-runner.js        ACP 运行器（会话 + 工具桥接，与 cli.runTask 同形）
+lib/mcp-stdio-server.js  工具桥接 stdio MCP server 子进程（兼容豆包 server/discover）
+lib/tool-bridge.js       宿主侧 socket 工具桥接（tools/list / tools/call 转发）
+lib/dsh-tool-runtime.js  DSH 工具运行时适配（ctx.tools.execute 封装）
 lib/routes.js            诊断 HTTP 路由
 scripts/check.mjs        真实 CLI 自检脚本
 scripts/doubao-cli.test.mjs  单元测试（假 CLI）
@@ -157,6 +168,7 @@ scripts/credit.test.mjs  积分读取、缓存与刷新测试
 
 ## 版本记录
 
+- **0.6.0**：新增 ACP 通道（`transport=acp`）——通过 `doubao acp serve` 的 `mcpServers` 把 DSH 工具集以 stdio MCP server 注入豆包，豆包可真正调用 DSH 工具（`toolWhitelist` 限制范围、`toolBridgeEnabled` 开关）；兼容豆包 `server/discover` 扩展握手；会话续接改用 `session/load`。默认仍为稳定的 `stream-json` 通道，可随时回滚。
 - **0.5.0**：新增账号积分展示——设置页状态条显示积分与「刷新积分」按钮（`POST /plugin/dsh-connect-doubao-cli/credit`）；聊天输入框右侧、模型选择器旁新增积分角标（仅选中豆包 CLI 的模型时显示，每 10 分钟自动拉取）；新增 `lib/credit.js` 与 `scripts/credit.test.mjs`。
 - **0.4.0**：设置页移除「展示名称」「供应商 ID」（固定为豆包 CLI / `doubao-cli`）；「启用的模型」文本输入改为可视化的「模型列表」勾选框（`hiddenModelIds`，取消勾选即隐藏）；豆包 CLI 执行途中的工具调用、工具结果与思考内容以 DSH 的 reasoning（「思考」）过程块实时显示。
 - **0.3.0**：新增每日自动签到领额度（无头 Chrome 打开豆包官方活动页签到；自动读取豆包工作/Chrome Cookie；设置页新增「自动签到」分组、状态提示与「立即签到」按钮；新增 `POST /plugin/dsh-connect-doubao-cli/checkin`）。

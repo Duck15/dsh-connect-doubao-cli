@@ -14,6 +14,7 @@ import test from 'node:test'
 import { apply, Config } from '../lib/index.js'
 import { normalizeConfig, unwrapVolatileDeep } from '../lib/config.js'
 import { parseModelList, parseStreamLine, isStaleSessionError } from '../lib/cli.js'
+import { formatActivity } from '../lib/adapter.js'
 
 const FAKE_CLI_SOURCE = `#!/usr/bin/env node
 const fs = require('node:fs')
@@ -304,6 +305,15 @@ test('流式文本不重复，usage 与 finish 顺序正确', async () => {
   } finally {
     env.cleanup()
   }
+})
+
+test('ACP 工具活动（tool-activity）格式化为 reasoning 过程展示', () => {
+  const call = formatActivity({ kind: 'tool-activity', phase: 'call', title: '列目录', status: 'in_progress', text: 'ls -la' })
+  assert.match(call, /工具调用 列目录/)
+  assert.match(call, /ls -la/)
+  const update = formatActivity({ kind: 'tool-activity', phase: 'update', title: '列目录', status: 'completed', text: 'ok' })
+  assert.match(update, /工具更新 列目录/)
+  assert.match(update, /completed/)
 })
 
 test('执行途中的工具调用与工具结果以 reasoning 块展示，且不混入正文', async () => {
