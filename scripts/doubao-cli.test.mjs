@@ -356,16 +356,20 @@ test('ACP 工具活动（tool-activity）格式化为 reasoning 过程展示', (
 })
 
 test('工具卡片用 GFM 安全格式，文件路径适配为可点击的本地文件链接', () => {
-  // Bash：普通过参数用行内代码，路径参数（cwd）适配为文件链接
+  // Bash：带 description 时，描述直接作为卡片标题（外层折叠摘要 + 展开正文首行），不再显示「🛠 调用工具 · Bash」
   const bash = formatActivity({ kind: 'tool-call', name: 'Bash', input: {
     command: 'cd /tmp && ls',
     description: '列目录',
     cwd: '/Users/zhanglu/projects/dsh-connect-doubao-cli',
   } })
-  assert.match(bash, /^\*\*🛠 调用工具 · Bash\*\*\n/)
+  assert.match(bash, /^\*\*列目录\*\*\n- `command`/)
+  assert.doesNotMatch(bash, /调用工具/)
   assert.match(bash, /^- `command`: `cd \/tmp && ls`$/m)
-  assert.match(bash, /^- `description`: `列目录`$/m)
+  assert.doesNotMatch(bash, /`description`/)
   assert.match(bash, /^- `cwd`: \[\/Users\/zhanglu\/projects\/dsh-connect-doubao-cli\]\(<\/Users\/zhanglu\/projects\/dsh-connect-doubao-cli>\)$/m)
+  // 没有 description 的工具仍以工具名作标题
+  const noDesc = formatActivity({ kind: 'tool-call', name: 'Bash', input: { command: 'ls' } })
+  assert.match(noDesc, /^\*\*🛠 调用工具 · Bash\*\*\n- `command`: `ls`$/)
 
   // 文件类工具的相对路径参数同样适配为文件链接
   const read = formatActivity({ kind: 'tool-call', name: 'Read', input: { file_path: 'src/index.js', offset: 10 } })
