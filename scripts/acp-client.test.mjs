@@ -13,7 +13,7 @@ test('normalizeSessionUpdate：文本/推理/工具活动归一化', () => {
   )
   assert.deepEqual(
     normalizeSessionUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '思考中' } }),
-    [{ kind: 'reasoning', text: '思考中' }],
+    [{ kind: 'thought', text: '思考中' }],
   )
   const tool = normalizeSessionUpdate({
     sessionUpdate: 'tool_call',
@@ -50,28 +50,9 @@ test('openAcpSession：握手 → session/new → prompt，活动按序推送', 
     assert.equal(sid, 'sess-1')
     const result = await session.prompt('测试')
     assert.equal(result.stopReason, 'end_turn')
-    assert.deepEqual(activities.map(a => a.kind), ['text', 'tool-activity'])
-    assert.equal(activities[0].text, '你好')
-  } finally {
-    session.close()
-  }
-})
-
-test('openAcpSession：session/load 失效时回退到新会话', async () => {
-  const session = await openAcpSession({ command: FAKE_SERVER, cwd: process.cwd(), timeoutMs: 8000 })
-  try {
-    const sid = await session.start({ loadSessionId: 'stale' })
-    assert.equal(sid, 'sess-1') // load 失败 → 回退 new
-  } finally {
-    session.close()
-  }
-})
-
-test('openAcpSession：session/load 有效时直接续接', async () => {
-  const session = await openAcpSession({ command: FAKE_SERVER, cwd: process.cwd(), timeoutMs: 8000 })
-  try {
-    const sid = await session.start({ loadSessionId: 'valid-existing' })
-    assert.equal(sid, 'valid-existing')
+    assert.deepEqual(activities.map(a => a.kind), ['thought', 'text', 'tool-activity'])
+    assert.equal(activities[0].text, '先想想')
+    assert.equal(activities[1].text, '你好')
   } finally {
     session.close()
   }
@@ -103,4 +84,87 @@ test('openAcpSession：abort 信号触发后会话关闭', async () => {
   controller.abort()
   await new Promise(r => setTimeout(r, 100))
   assert.equal(session.isClosed(), true)
+})
+
+/** 临时开启假 ACP 服务的请求日志，返回读取与清理函数。 */
+async function withFakeAcpLog(fn) {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'fake-acp-'))
+  const file = join(dir, 'log.jsonl')
+  process.env.FAKE_ACP_LOG = file
+  const read = () => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  try {
+    await fn(read)
+  } finally {
+    delete process.env.FAKE_ACP_LOG
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('openAcpSession：--model / --effort 透传给 doubao acp serve', async () => {
+  await withFakeAcpLog(async (read) => {
+    const session = await openAcpSession({
+      command: FAKE_SERVER,
+      cwd: process.cwd(),
+      permissionMode: 'default',
+      model: 'person-deepseek-v4-1-flash-261017',
+      effort: 'high',
+      timeoutMs: 8000,
+    })
+    try {
+      await session.start()
+    } finally {
+      session.close()
+    }
+    const entries = read()
+    const argvEntry = entries.find(e => e.type === 'argv')
+    assert.ok(argvEntry, '假服务应记录启动 argv')
+    const argv = argvEntry.argv
+    assert.deepEqual(argv.slice(0, 4), ['acp', 'serve', '--permission-mode', 'default'])
+    assert.equal(argv[argv.indexOf('--model') + 1], 'person-deepseek-v4-1-flash-261017')
+    assert.equal(argv[argv.indexOf('--effort') + 1], 'high')
+  })
+})
+
+test('openAcpSession：未指定模型/强度时不追加 --model / --effort', async () => {
+  await withFakeAcpLog(async (read) => {
+    const session = await openAcpSession({ command: FAKE_SERVER, cwd: process.cwd(), timeoutMs: 8000 })
+    try {
+      await session.start()
+    } finally {
+      session.close()
+    }
+    const argv = read().find(e => e.type === 'argv').argv
+    assert.equal(argv.includes('--model'), false)
+    assert.equal(argv.includes('--effort'), false)
+  })
+})
+
+test('openAcpSession：setModel / setEffort 发送 session/set_model 与 session/set_config_option', async () => {
+  await withFakeAcpLog(async (read) => {
+    const session = await openAcpSession({ command: FAKE_SERVER, cwd: process.cwd(), timeoutMs: 8000 })
+    try {
+      await session.start()
+      await session.setModel('person-kimi-k3-1-pro-261111')
+      await session.setEffort('xhigh')
+    } finally {
+      session.close()
+    }
+    const requests = read().filter(e => e.type === 'request')
+    const setModelReq = requests.find(e => e.method === 'session/set_model')
+    assert.deepEqual(setModelReq.params, { sessionId: 'sess-1', modelId: 'person-kimi-k3-1-pro-261111' })
+    const setEffortReq = requests.find(e => e.method === 'session/set_config_option')
+    assert.deepEqual(setEffortReq.params, { sessionId: 'sess-1', configId: 'effort', value: 'xhigh' })
+  })
+})
+
+test('openAcpSession：setModel 切到未知模型时抛出 ACP 错误', async () => {
+  const session = await openAcpSession({ command: FAKE_SERVER, cwd: process.cwd(), timeoutMs: 8000 })
+  try {
+    await session.start()
+    await assert.rejects(() => session.setModel('unknown-model'), /Unknown model/)
+  } finally {
+    session.close()
+  }
 })

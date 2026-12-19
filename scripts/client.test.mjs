@@ -10,7 +10,7 @@ import vm from 'node:vm'
 
 const CLIENT_SOURCE = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
 
-/** 极简 React 钩子运行器：支持 useState / useEffect / useCallback / useSyncExternalStore。 */
+/** 极简 React 钩子运行器：支持 useState / useEffect / useCallback / useRef / useSyncExternalStore。 */
 function createReactHarness() {
   const hooks = []
   const callbackSlots = []
@@ -51,6 +51,11 @@ function createReactHarness() {
       }
       callbackSlots[index] = { fn, deps }
       return fn
+    },
+    useRef(initial) {
+      const index = hookIndex++
+      if (!(index in hooks)) hooks[index] = { current: initial }
+      return hooks[index]
     },
     useSyncExternalStore(_subscribe, getSnapshot) {
       hookIndex++
@@ -243,11 +248,19 @@ test('拿到 settingsScope 后表单渲染全部配置分组与当前值', () =>
   assert.match(text, /基本设置/)
   assert.match(text, /调用参数/)
   assert.match(text, /模型目录/)
-  assert.match(text, /保存/)
+  assert.match(text, /即时保存并生效/)
   assert.match(text, /恢复默认值/)
+  const hasSaveButton = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return false
+    if (Array.isArray(node)) return node.some(hasSaveButton)
+    if (node.type === 'button' && (node.children ?? []).some(child => child === '保存')) return true
+    return (node.children ?? []).some(hasSaveButton)
+  }
+  assert.equal(hasSaveButton(tree), false, '不应再渲染保存按钮')
   const json = JSON.stringify(tree, (key, value) => typeof value === 'function' ? '[fn]' : value)
   assert.equal(json.includes('单次任务超时（秒）'), true)
   assert.equal(json.includes('发送 DSH 系统提示词'), true)
+  assert.equal(json.includes('显示文字思考'), true)
   assert.equal(json.includes('展示名称'), false)
   assert.equal(json.includes('供应商 ID'), false)
   assert.equal(json.includes('模型列表'), true)
@@ -302,7 +315,7 @@ test('模型列表按 status 返回的模型渲染勾选框，取消勾选写入
   harness.unmount()
 })
 
-test('设置页保存模型列表改动时写入 hiddenModelIds 数组', async () => {
+test('设置页修改模型列表后自动防抖保存 hiddenModelIds 数组（无需点保存按钮）', async () => {
   const harness = createReactHarness()
   const mod = loadClientModule(harness.React)
   const mutations = []
@@ -325,11 +338,50 @@ test('设置页保存模型列表改动时写入 hiddenModelIds 数组', async (
   const fieldRow = findNode(node => node.props?.field?.key === 'hiddenModelIds')
   assert.ok(fieldRow, '应渲染 hiddenModelIds 字段行')
   fieldRow.props.onChange('hiddenModelIds', '9')
-  const saveButton = findNode(node => node.type === 'button' && (node.children ?? []).some(child => child === '保存'))
-  await saveButton.props.onClick()
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(mutations.length, 0, '防抖期间不应立即写入')
+  await new Promise(resolve => setTimeout(resolve, 400))
   assert.equal(mutations.length, 1)
   assert.equal(JSON.stringify(mutations[0]), JSON.stringify([{ op: 'set', path: ['hiddenModelIds'], value: ['9'] }]))
+  assert.match(textOf(harness.getTree()), /已保存并生效/)
+  harness.unmount()
+})
+
+test('设置页连续修改同一字段只保存最后一次，恢复默认值也即时保存', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.React)
+  const mutations = []
+  const scope = createScope()
+  scope.mutate = async (ops) => { mutations.push(ops); return true }
+  harness.mount(mod.SettingsForm, { settingsScope: scope })
+  const findNode = (predicate) => {
+    const walk = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return undefined
+      if (Array.isArray(node)) {
+        for (const item of node) { const hit = walk(item); if (hit) return hit }
+        return undefined
+      }
+      if (predicate(node)) return node
+      for (const child of node.children ?? []) { const hit = walk(child); if (hit) return hit }
+      return undefined
+    }
+    return walk(harness.getTree())
+  }
+  const row = findNode(node => node.props?.field?.key === 'timeoutSeconds')
+  assert.ok(row, '应渲染 timeoutSeconds 字段行')
+  row.props.onChange('timeoutSeconds', '200')
+  row.props.onChange('timeoutSeconds', '300')
+  await new Promise(resolve => setTimeout(resolve, 420))
+  assert.equal(mutations.length, 1, '连续修改应防抖合并为一次写入')
+  assert.equal(JSON.stringify(mutations[0]), JSON.stringify([{ op: 'set', path: ['timeoutSeconds'], value: 300 }]))
+
+  const restoreButton = findNode(node => node.type === 'button' && (node.children ?? []).some(child => child === '恢复默认值'))
+  assert.ok(restoreButton, '应有恢复默认值按钮')
+  restoreButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 420))
+  assert.equal(mutations.length, 2, '恢复默认值应自动触发保存')
+  const ops = mutations[1]
+  assert.ok(ops.some(op => op.path[0] === 'timeoutSeconds' && op.value === 900))
   harness.unmount()
 })
 
