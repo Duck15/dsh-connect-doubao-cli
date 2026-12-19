@@ -58,6 +58,21 @@ if (prompt.includes('TOOLCALL')) {
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: resume || '12345', result: { type: 'text', content: '42' }, log_id: 'L1' }))
   process.exit(0)
 }
+if (prompt.includes('MULTITOOL')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: resume || '12345' }))
+  console.log(JSON.stringify({ type: 'assistant', session_id: resume || '12345', message: { id: 'msg_t1', role: 'assistant', content: [
+    { type: 'tool_use', id: 'tool_a', name: 'Read', input: { file_path: '/tmp/a.txt' }, input_status: 'available' },
+    { type: 'tool_use', id: 'tool_b', name: 'Bash', input: { command: 'ls /tmp' }, input_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'user', session_id: resume || '12345', message: { id: 'msg_tr', role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'tool_b', is_error: false, content: [{ type: 'text', text: 'B 的输出' }], content_status: 'available' },
+    { type: 'tool_result', tool_use_id: 'tool_a', is_error: false, content: [{ type: 'text', text: 'A 的输出' }], content_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'stream_event', session_id: resume || '12345', message_id: 'msg_done', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '都完成' } } }))
+  console.log(JSON.stringify({ type: 'assistant', session_id: resume || '12345', message: { id: 'msg_done', role: 'assistant', content: [{ type: 'text', text: '都完成' }] } }))
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: resume || '12345', result: { type: 'text', content: '都完成' }, log_id: 'L2' }))
+  process.exit(0)
+}
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: resume || '12345' }))
 console.log('not a json line')
 const text = prompt.includes('第二轮') ? '第二轮回答' : '第一轮回答'
@@ -347,6 +362,43 @@ test('执行途中的工具调用与工具结果以 reasoning 块展示，且不
     const textEnd = chunks.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'text')
     assert.equal(textEnd.block.text, '42')
     assert.notEqual(reasoningEnd.index, textEnd.index)
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('多个工具调用各自占一个 reasoning 块，乱序结果按 toolCallId 归回原块', async () => {
+  const env = setup()
+  try {
+    const adapter = env.adapters.get('doubao-cli')
+    await adapter.listModels('doubao-cli')
+    const chunks = await collect(adapter.stream({
+      provider: 'doubao-cli',
+      model: '9',
+      sessionId: 'sess-multitool',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'MULTITOOL 并行' }] }],
+    }))
+    const starts = chunks.filter(chunk => chunk.type === 'block-start' && chunk.blockType === 'reasoning')
+    assert.equal(starts.length, 2, '两个工具调用应各自开一个 reasoning 块')
+    assert.notEqual(starts[0].index, starts[1].index)
+    const ends = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning')
+    assert.equal(ends.length, 2)
+    const byIndex = new Map(ends.map(end => [end.index, end.block.text]))
+    const first = byIndex.get(starts[0].index)
+    const second = byIndex.get(starts[1].index)
+    // 第一个块：Read 调用 + 它自己的结果（结果乱序到达也不能串块）
+    assert.match(first, /调用工具 · Read/)
+    assert.match(first, /\/tmp\/a\.txt/)
+    assert.match(first, /A 的输出/)
+    assert.doesNotMatch(first, /B 的输出/)
+    // 第二个块：Bash 调用 + 它自己的结果
+    assert.match(second, /调用工具 · Bash/)
+    assert.match(second, /B 的输出/)
+    assert.doesNotMatch(second, /A 的输出/)
+    // 正文块独立于 reasoning 块
+    const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    assert.equal(text, '都完成')
     assert.equal(chunks.at(-1).reason.kind, 'stop')
   } finally {
     env.cleanup()
