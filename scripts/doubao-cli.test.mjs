@@ -309,10 +309,11 @@ test('流式文本不重复，usage 与 finish 顺序正确', async () => {
 
 test('ACP 工具活动（tool-activity）格式化为 reasoning 过程展示', () => {
   const call = formatActivity({ kind: 'tool-activity', phase: 'call', title: '列目录', status: 'in_progress', text: 'ls -la' })
-  assert.match(call, /工具调用 列目录/)
+  assert.match(call, /调用工具 · 列目录/)
+  assert.match(call, /in_progress/)
   assert.match(call, /ls -la/)
   const update = formatActivity({ kind: 'tool-activity', phase: 'update', title: '列目录', status: 'completed', text: 'ok' })
-  assert.match(update, /工具更新 列目录/)
+  assert.match(update, /工具更新 · 列目录/)
   assert.match(update, /completed/)
 })
 
@@ -330,12 +331,14 @@ test('执行途中的工具调用与工具结果以 reasoning 块展示，且不
     const reasoningStart = chunks.find(chunk => chunk.type === 'block-start' && chunk.blockType === 'reasoning')
     assert.ok(reasoningStart, '应产出 reasoning 块')
     const reasoningText = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
-    assert.match(reasoningText, /调用工具 Read/)
+    assert.match(reasoningText, /调用工具 · Read/)
     assert.match(reasoningText, /\/tmp\/a\.txt/)
     assert.match(reasoningText, /Read 返回/)
     assert.match(reasoningText, /file body 42/)
+    assert.match(reasoningText, /参数:/)
+    assert.match(reasoningText, /输出:/)
     // 重复上报的同一次工具调用只展示一次
-    assert.equal(reasoningText.match(/调用工具 Read/g)?.length, 1)
+    assert.equal(reasoningText.match(/调用工具 · Read/g)?.length, 1)
     const reasoningEnd = chunks.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning')
     assert.equal(reasoningEnd.block.text, reasoningText)
 
