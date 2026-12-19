@@ -73,6 +73,29 @@ if (prompt.includes('MULTITOOL')) {
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: resume || '12345', result: { type: 'text', content: '都完成' }, log_id: 'L2' }))
   process.exit(0)
 }
+if (prompt.includes('NARRATE')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: resume || '12345' }))
+  console.log(JSON.stringify({ type: 'stream_event', session_id: resume || '12345', message_id: 'msg_n1', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '先读一下文件。' } } }))
+  console.log(JSON.stringify({ type: 'assistant', session_id: resume || '12345', message: { id: 'msg_n1', role: 'assistant', content: [
+    { type: 'text', text: '先读一下文件。' },
+    { type: 'tool_use', id: 'tool_n1', name: 'Read', input: { file_path: '/tmp/a.txt' }, input_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'user', session_id: resume || '12345', message: { id: 'msg_nr1', role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'tool_n1', is_error: false, content: [{ type: 'text', text: 'file body 42' }], content_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'stream_event', session_id: resume || '12345', message_id: 'msg_n2', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '再检查一下输出。' } } }))
+  console.log(JSON.stringify({ type: 'assistant', session_id: resume || '12345', message: { id: 'msg_n2', role: 'assistant', content: [
+    { type: 'text', text: '再检查一下输出。' },
+    { type: 'tool_use', id: 'tool_n2', name: 'Bash', input: { command: 'wc -l /tmp/a.txt' }, input_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'user', session_id: resume || '12345', message: { id: 'msg_nr2', role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'tool_n2', is_error: false, content: [{ type: 'text', text: '1 /tmp/a.txt' }], content_status: 'available' }
+  ] } }))
+  console.log(JSON.stringify({ type: 'stream_event', session_id: resume || '12345', message_id: 'msg_n3', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '都处理好了。' } } }))
+  console.log(JSON.stringify({ type: 'assistant', session_id: resume || '12345', message: { id: 'msg_n3', role: 'assistant', content: [{ type: 'text', text: '都处理好了。' }] } }))
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: resume || '12345', result: { type: 'text', content: '都处理好了。' }, log_id: 'L3' }))
+  process.exit(0)
+}
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: resume || '12345' }))
 console.log('not a json line')
 const text = prompt.includes('第二轮') ? '第二轮回答' : '第一轮回答'
@@ -324,12 +347,47 @@ test('流式文本不重复，usage 与 finish 顺序正确', async () => {
 
 test('ACP 工具活动（tool-activity）格式化为 reasoning 过程展示', () => {
   const call = formatActivity({ kind: 'tool-activity', phase: 'call', title: '列目录', status: 'in_progress', text: 'ls -la' })
-  assert.match(call, /调用工具 · 列目录/)
+  assert.match(call, /\*\*🛠 调用工具 · 列目录\*\* · in_progress/)
   assert.match(call, /in_progress/)
   assert.match(call, /ls -la/)
   const update = formatActivity({ kind: 'tool-activity', phase: 'update', title: '列目录', status: 'completed', text: 'ok' })
-  assert.match(update, /工具更新 · 列目录/)
+  assert.match(update, /\*\*🔄 工具更新 · 列目录\*\* · completed/)
   assert.match(update, /completed/)
+})
+
+test('工具卡片用 GFM 安全格式，文件路径适配为可点击的本地文件链接', () => {
+  // Bash：普通过参数用行内代码，路径参数（cwd）适配为文件链接
+  const bash = formatActivity({ kind: 'tool-call', name: 'Bash', input: {
+    command: 'cd /tmp && ls',
+    description: '列目录',
+    cwd: '/Users/zhanglu/projects/dsh-connect-doubao-cli',
+  } })
+  assert.match(bash, /^\*\*🛠 调用工具 · Bash\*\*\n/)
+  assert.match(bash, /^- `command`: `cd \/tmp && ls`$/m)
+  assert.match(bash, /^- `description`: `列目录`$/m)
+  assert.match(bash, /^- `cwd`: \[\/Users\/zhanglu\/projects\/dsh-connect-doubao-cli\]\(<\/Users\/zhanglu\/projects\/dsh-connect-doubao-cli>\)$/m)
+
+  // 文件类工具的相对路径参数同样适配为文件链接
+  const read = formatActivity({ kind: 'tool-call', name: 'Read', input: { file_path: 'src/index.js', offset: 10 } })
+  assert.match(read, /^- `file_path`: \[src\/index\.js\]\(<src\/index\.js>\)$/m)
+  assert.match(read, /^- `offset`: `10`$/m)
+
+  // 含空格的路径在链接目标里做 %20 编码
+  const spaced = formatActivity({ kind: 'tool-call', name: 'Read', input: { file_path: '/tmp/a b.txt' } })
+  assert.match(spaced, /\[\/tmp\/a b\.txt\]\(<\/tmp\/a%20b\.txt>\)/)
+
+  // 多行输出用围栏代码块保留换行；内容自带反引号时自动加长围栏
+  const multi = formatActivity({ kind: 'tool-result', name: 'Read', isError: false, text: 'line1\nline2' })
+  assert.match(multi, /^\*\*📎 Read 返回 · 成功\*\*\n```text\nline1\nline2\n```$/m)
+  const fenced = formatActivity({ kind: 'tool-result', name: 'Read', isError: false, text: 'has ``` inside' })
+  assert.match(fenced, /````text\nhas ``` inside\n````/)
+  const failed = formatActivity({ kind: 'tool-result', name: 'Bash', isError: true, text: '' })
+  assert.match(failed, /^\*\*📎 Bash 返回 · 失败\*\*\n（无输出）$/m)
+
+  // 纯路径输出适配为文件链接列表
+  const listing = formatActivity({ kind: 'tool-result', name: 'Glob', isError: false, text: '/tmp/a.txt\n/tmp/b.txt' })
+  assert.match(listing, /^- \[\/tmp\/a\.txt\]\(<\/tmp\/a\.txt>\)$/m)
+  assert.match(listing, /^- \[\/tmp\/b\.txt\]\(<\/tmp\/b\.txt>\)$/m)
 })
 
 test('执行途中的工具调用与工具结果以 reasoning 块展示，且不混入正文', async () => {
@@ -346,12 +404,13 @@ test('执行途中的工具调用与工具结果以 reasoning 块展示，且不
     const reasoningStart = chunks.find(chunk => chunk.type === 'block-start' && chunk.blockType === 'reasoning')
     assert.ok(reasoningStart, '应产出 reasoning 块')
     const reasoningText = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
-    assert.match(reasoningText, /调用工具 · Read/)
+    assert.match(reasoningText, /\*\*🛠 调用工具 · Read\*\*/)
     assert.match(reasoningText, /\/tmp\/a\.txt/)
-    assert.match(reasoningText, /Read 返回/)
+    assert.match(reasoningText, /\*\*📎 Read 返回 · 成功\*\*/)
     assert.match(reasoningText, /file body 42/)
-    assert.match(reasoningText, /参数:/)
-    assert.match(reasoningText, /输出:/)
+    // GFM 安全格式：参数是列表项，文件路径是可点击的本地文件链接，输出用围栏代码块
+    assert.match(reasoningText, /^- `file_path`: \[\/tmp\/a\.txt\]\(<\/tmp\/a\.txt>\)$/m)
+    assert.match(reasoningText, /```text\nfile body 42\n```/)
     // 重复上报的同一次工具调用只展示一次
     assert.equal(reasoningText.match(/调用工具 · Read/g)?.length, 1)
     const reasoningEnd = chunks.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning')
@@ -399,6 +458,41 @@ test('多个工具调用各自占一个 reasoning 块，乱序结果按 toolCall
     // 正文块独立于 reasoning 块
     const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
     assert.equal(text, '都完成')
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('工具调用前的说明文字归入过程块，正文只保留最终回答，不再聚合中间文本', async () => {
+  const env = setup()
+  try {
+    const adapter = env.adapters.get('doubao-cli')
+    await adapter.listModels('doubao-cli')
+    const chunks = await collect(adapter.stream({
+      provider: 'doubao-cli',
+      model: '9',
+      sessionId: 'sess-narrate',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'NARRATE 读文件并汇总' }] }],
+    }))
+    // 过程区按时间顺序：说明1、工具1、说明2、工具2 各自独立成块
+    const reasoningStarts = chunks.filter(chunk => chunk.type === 'block-start' && chunk.blockType === 'reasoning')
+    const reasoningEnds = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'reasoning')
+    assert.equal(reasoningStarts.length, 4, '两段说明 + 两次工具调用 = 4 个过程块')
+    assert.equal(reasoningEnds.length, 4)
+    const ordered = reasoningEnds.sort((a, b) => a.index - b.index).map(end => end.block.text)
+    assert.equal(ordered[0], '先读一下文件。')
+    assert.match(ordered[1], /调用工具 · Read[\s\S]*file body 42/)
+    assert.equal(ordered[2], '再检查一下输出。')
+    assert.match(ordered[3], /调用工具 · Bash[\s\S]*1 \/tmp\/a\.txt/)
+
+    // 正文只有一个 text 块，内容只有最终回答，不包含中间说明
+    const textStarts = chunks.filter(chunk => chunk.type === 'block-start' && chunk.blockType === 'text')
+    assert.equal(textStarts.length, 1)
+    const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+    assert.equal(text, '都处理好了。')
+    const textEnd = chunks.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'text')
+    assert.equal(textEnd.block.text, '都处理好了。')
     assert.equal(chunks.at(-1).reason.kind, 'stop')
   } finally {
     env.cleanup()
