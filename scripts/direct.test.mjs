@@ -5,12 +5,13 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { computeAidSign, createDirectAuth, saixEncode, signPassportParams } from '../lib/direct-auth.js'
+import { buildCliSessionEntropy, loadCliSession, parseCliAuthStatus, parseCliSession } from '../lib/cli-session.js'
 import {
   buildCompletionPayload,
   createDirectClient,
@@ -18,6 +19,7 @@ import {
   effortToNumber,
   formatDirectError,
   parseActionBarModels,
+  parseRetryAfterMs,
   parseSseBlock,
 } from '../lib/direct-api.js'
 import { DEFAULT_CONFIG, MODES, normalizeConfig } from '../lib/config.js'
@@ -374,10 +376,13 @@ test('createDirectClient.runTask：真实 SSE 解析思考块与正文，并带�
   assert.equal(calls.length, 1)
   const { url, init } = calls[0]
   assert.match(url, /\/chat\/completion\?/)
-  assert.match(url, /aid=497858/)
+  assert.match(url, /aid=1072024/)
+  assert.match(url, /pkg_type=inhouse_version/)
+  assert.match(url, /pc_version=3\.50\.3/)
   assert.equal(init.method, 'POST')
   assert.equal(init.headers.cookie, 'sessionid=abc; passport_csrf_token=csrf123')
-  assert.equal(init.headers['x-tt-passport-csrf-token'], 'csrf123')
+  assert.equal(init.headers['x-tt-passport-csrf-token'], undefined)
+  assert.equal(init.headers['user-agent'], 'DoubaoCli/3.50.3')
   assert.equal(init.headers['agw-js-conv'], 'str')
   const body = JSON.parse(init.body)
   assert.equal(body.messages[0].content_block[0].content.text_block.text, '你好')
@@ -475,7 +480,8 @@ test('createDirectClient.runTask：限流重试耗尽后给出限流说明与重
   assert.equal(attempts, 3, '首次请求 + 2 次自动重试')
   assert.match(outcome.errors[0], /限流/)
   assert.match(outcome.errors[0], /当前服务访问频繁，请稍后重试/)
-  assert.match(outcome.errors[0], /稍等 10–30 秒/)
+  assert.match(outcome.errors[0], /稍等 30 秒–几分钟/)
+  assert.match(outcome.errors[0], /其他模型/)
   assert.match(outcome.errors[0], /已自动重试 2 次/)
   assert.equal(formatDirectError(new Error('普通错误')), '普通错误')
 })
@@ -625,6 +631,110 @@ test('createDirectClient.runTask：HTTP 429 按限流处理并重试', async () 
   assert.equal(attempts, 2)
 })
 
+test('parseRetryAfterMs：解析秒数与 HTTP 日期并封顶', () => {
+  const withValue = value => new Headers({ 'retry-after': value })
+  assert.equal(parseRetryAfterMs(withValue('5'), 0), 5000)
+  assert.equal(parseRetryAfterMs(withValue(new Date(10_000).toUTCString()), 4000), 6000)
+  assert.equal(parseRetryAfterMs(withValue('999'), 0), 60000)
+  assert.equal(parseRetryAfterMs(withValue('not-a-date'), 0), 0)
+  assert.equal(parseRetryAfterMs(new Headers(), 0), 0)
+})
+
+test('createDirectClient.runTask：限流重试上报进度并遵循响应头 Retry-After', async () => {
+  let attempts = 0
+  const callTimes = []
+  const activities = []
+  const fetchImpl = async () => {
+    attempts += 1
+    callTimes.push(Date.now())
+    if (attempts === 1) {
+      return new Response('too many requests', { status: 429, headers: { 'content-type': 'text/plain', 'retry-after': '0.08' } })
+    }
+    return sseResponse([
+      { event: 'SSE_ACK', data: { ack_client_meta: { conversation_id: '123' } } },
+      { event: 'STREAM_MSG', data: { patch_op: [{ patch_value: { content_block: [{ block_type: 10000, content: { text_block: { text: 'OK' } } }] } }] } },
+    ])
+  }
+  const client = createDirectClient({
+    auth: { resolveCookie: async () => 'sessionid=abc', deviceParams: () => ({ deviceId: '1', webId: '2', fp: 'verify_1' }) },
+    fetchImpl,
+    rateLimitRetryDelaysMs: [1],
+    rateLimitCooldownMs: 0,
+    getConfig: () => ({ timeoutSeconds: 30 }),
+    log: { warn() {} },
+  })
+  const outcome = await client.runTask({
+    prompt: 'hi',
+    model: 'm1',
+    modelEntry: { id: 'm1' },
+    onActivity: activity => activities.push(activity),
+  })
+  assert.equal(outcome.ok, true, outcome.errors.join('；'))
+  assert.equal(attempts, 2)
+  assert.ok(callTimes[1] - callTimes[0] >= 60, `应等待 Retry-After 指定的约 80ms，实际 ${callTimes[1] - callTimes[0]}ms`)
+  assert.ok(activities.some(item => item.kind === 'progress' && /限流.*自动重试（第 1\/1 次）/.test(item.text)))
+})
+
+test('createDirectClient.runTask：限流失败后同一客户端的后续请求先等待冷却', async () => {
+  let attempts = 0
+  const callTimes = []
+  const activities = []
+  const fetchImpl = async () => {
+    attempts += 1
+    callTimes.push(Date.now())
+    if (attempts <= 2) return jsonResponse({ code: 710022004, msg: 'rate limited' })
+    return sseResponse([
+      { event: 'SSE_ACK', data: { ack_client_meta: { conversation_id: '123' } } },
+      { event: 'STREAM_MSG', data: { patch_op: [{ patch_value: { content_block: [{ block_type: 10000, content: { text_block: { text: 'OK' } } }] } }] } },
+    ])
+  }
+  const client = createDirectClient({
+    auth: { resolveCookie: async () => 'sessionid=abc', deviceParams: () => ({ deviceId: '1', webId: '2', fp: 'verify_1' }) },
+    fetchImpl,
+    rateLimitRetryDelaysMs: [1],
+    rateLimitCooldownMs: 120,
+    getConfig: () => ({ timeoutSeconds: 30 }),
+    log: { warn() {} },
+  })
+  const first = await client.runTask({ prompt: 'hi', model: 'm1', modelEntry: { id: 'm1' } })
+  assert.equal(first.ok, false)
+  assert.equal(attempts, 2)
+  const second = await client.runTask({
+    prompt: 'hi',
+    model: 'm1',
+    modelEntry: { id: 'm1' },
+    onActivity: activity => activities.push(activity),
+  })
+  assert.equal(second.ok, true, second.errors.join('；'))
+  assert.equal(attempts, 3)
+  assert.ok(callTimes[2] - callTimes[1] >= 80, `后续请求应等待冷却，实际间隔 ${callTimes[2] - callTimes[1]}ms`)
+  assert.ok(activities.some(item => item.kind === 'progress' && /限流冷却中/.test(item.text)))
+})
+
+test('createDirectClient.runTask：shark_admin 风控验证不按限流重试并给出明确提示', async () => {
+  let attempts = 0
+  const fetchImpl = async () => {
+    attempts += 1
+    return sseResponse([
+      { event: 'STREAM_ERROR', data: { error_code: 710022004, error_msg: 'rate limited', extra: { decision: JSON.stringify({ code: '10000', from: 'shark_admin', type: 'verify', region: 'cn', subtype: 'semantic_reasoning' }) } } },
+    ])
+  }
+  const client = createDirectClient({
+    auth: { resolveCookie: async () => 'sessionid=abc', deviceParams: () => ({ deviceId: '1', webId: '2', fp: 'verify_1' }) },
+    fetchImpl,
+    rateLimitRetryDelaysMs: [1, 1],
+    rateLimitCooldownMs: 0,
+    getConfig: () => ({ timeoutSeconds: 30 }),
+    log: { warn() {} },
+  })
+  const outcome = await client.runTask({ prompt: 'hi', model: 'm1', modelEntry: { id: 'm1' } })
+  assert.equal(outcome.ok, false)
+  assert.equal(attempts, 1, '风控验证不是限流，不应自动重试')
+  assert.match(outcome.errors[0], /风控验证/)
+  assert.match(outcome.errors[0], /shark_admin \/ semantic_reasoning/)
+  assert.doesNotMatch(outcome.errors[0], /已自动重试/)
+})
+
 test('createDirectClient.runTask：缺少登录 Cookie 时不重试', async () => {
   let attempts = 0
   const client = createDirectClient({
@@ -728,12 +838,18 @@ test('createDirectAuth：扫码登录 → 轮询 new/scanned/confirmed → 落�
       )
     }
     if (href.includes('/passport/web/get_qrcode/')) {
-      return jsonResponse({
+      const headers = new Headers({ 'content-type': 'application/json' })
+      headers.append('set-cookie', 'passport_csrf_token=csrf-qr; Path=/; Domain=.doubao.com')
+      headers.append('set-cookie', 'odin_tt=odin-qr; Path=/; Domain=.doubao.com')
+      return new Response(JSON.stringify({
         data: { token: 'qr-token', qrcode: 'data:image/png;base64,AAAA', expire_time: Math.floor(Date.now() / 1000) + 300 },
-      })
+      }), { status: 200, headers })
     }
     if (href.includes('/passport/web/check_qrconnect/')) {
       pollStep += 1
+      if (String(init?.headers?.cookie ?? '') !== '') {
+        return jsonResponse({ data: { error_code: 2035, description: '非法请求' }, message: 'error' })
+      }
       if (pollStep === 1) return jsonResponse({ data: { status: 'new', error_code: 0 } })
       if (pollStep === 2) return jsonResponse({ data: { status: 'scanned', error_code: 0 } })
       return jsonResponse({ data: { status: 'confirmed', error_code: 0, redirect_url: '/passport/web/callback?code=xyz' } })
@@ -758,6 +874,7 @@ test('createDirectAuth：扫码登录 → 轮询 new/scanned/confirmed → 落�
       statePath,
       getConfig: () => ({ checkinCookie: '' }),
       discoverCookie: async () => undefined,
+      loadCliSession: () => undefined,
       log: { warn() {}, debug() {} },
     })
     assert.equal(auth.status().loggedIn, false)
@@ -766,24 +883,30 @@ test('createDirectAuth：扫码登录 → 轮询 new/scanned/confirmed → 落�
     assert.match(started.loginId, /^login_/)
     assert.match(started.qrDataUrl, /^data:image\/png;base64,/)
     assert.equal(started.status, 'waiting_scan')
+    assert.equal(calls.some(call => call.url.includes('/passport/safe/csrf_token/')), false, 'CLI 扫码协议不应先取网页 CSRF')
+    assert.equal(calls.some(call => call.url === 'https://www.doubao.com/'), false, 'CLI 扫码协议不应先访问首页')
     const qrCall = calls.find(call => call.url.includes('/passport/web/get_qrcode/'))
     assert.ok(qrCall)
     assert.equal(new URL(qrCall.url).origin, 'https://accounts.doubao.com')
-    assert.equal(qrCall.init.headers['x-tt-passport-csrf-token'], 'csrf-1')
+    assert.equal(qrCall.init.headers['user-agent'], 'DoubaoCli/3.50.3')
+    assert.equal(qrCall.init.headers['x-tt-passport-csrf-token'], undefined)
     assert.match(qrCall.init.headers['x-tt-passport-aid-sign'], /^[0-9a-f]{64}$/)
     assert.match(qrCall.init.headers['x-tt-passport-trace-id'], /^[0-9a-f]{8}$/)
     const qrParams = new URL(qrCall.url).searchParams
     assert.equal(qrParams.get('next'), 'https://www.doubao.com/chat/')
-    assert.equal(qrParams.get('passport_jssdk_version'), '4.4.6')
-    assert.equal(qrParams.get('passport_jssdk_type'), 'normal')
+    assert.equal(qrParams.get('aid'), '1072024')
+    assert.match(qrParams.get('did'), /^7\d{15}$/)
+    assert.equal(qrParams.get('device_id'), qrParams.get('did'))
+    assert.match(qrParams.get('iid'), /^7\d{15}$/)
+    assert.equal(qrParams.get('version_code'), '2.41.1')
+    assert.equal(qrParams.get('passport_jssdk_version'), '5.4.1')
+    assert.equal(qrParams.get('passport_jssdk_type'), 'lite')
     assert.equal(qrParams.get('is_from_ttaccountsdk'), '1')
-    assert.equal(qrParams.get('aid'), '497858')
+    assert.equal(qrParams.get('device_platform'), 'desktop')
     assert.equal(qrParams.get('account_app_language'), 'zh-CN')
-    assert.match(qrParams.get('fp'), /^verify_[A-Za-z0-9]{8}_[A-Za-z0-9]{8}_[A-Za-z0-9]{4}_[A-Za-z0-9]{4}_[A-Za-z0-9]{4}_[A-Za-z0-9]{12}$/)
-    assert.equal(qrParams.get('verifyFp'), qrParams.get('fp'))
-    assert.match(qrParams.get('account_sdk_source_info'), /^[0-9a-f]+$/)
+    assert.equal(qrParams.get('fp'), null)
+    assert.equal(qrParams.get('account_sdk_source_info'), null)
     assert.match(qrParams.get('ts'), /^\d{10}$/)
-    assert.match(qrParams.get('biz_trace_id'), /^[0-9a-f]{8}$/)
     assert.match(qrParams.get('sign'), /^[0-9a-f]{64}$/)
     assert.match(qrParams.get('qs'), /^[0-9a-f]+$/)
 
@@ -797,31 +920,33 @@ test('createDirectAuth：扫码登录 → 轮询 new/scanned/confirmed → 落�
 
     const pollCall = calls.find(call => call.url.includes('/passport/web/check_qrconnect/'))
     assert.match(pollCall.url, /token=qr-token/)
-    assert.match(pollCall.url, /aid=497858/)
+    assert.match(pollCall.url, /aid=1072024/)
+    assert.equal(pollCall.init.headers.cookie, undefined, '轮询不应回传 get_qrcode 下发的 Cookie（否则 passport 返回 2035 非法请求）')
     assert.equal(new URL(pollCall.url).origin, 'https://accounts.doubao.com')
-    assert.equal(new URL(pollCall.url).searchParams.get('next'), 'https://www.doubao.com/chat/')
-    assert.equal(pollCall.url.includes('device_id='), false, 'check_qrconnect 不应带 device_id')
-    assert.equal(pollCall.url.includes('web_id='), false, 'check_qrconnect 不应带 web_id')
-    assert.match(pollCall.url, /sign=[0-9a-f]{64}/)
+    const pollParams = new URL(pollCall.url).searchParams
+    assert.equal(pollParams.get('next'), 'https://www.doubao.com/chat/')
+    assert.equal(pollParams.get('did'), qrParams.get('did'))
+    assert.equal(pollParams.get('device_id'), qrParams.get('did'))
+    assert.equal(pollParams.get('iid'), qrParams.get('iid'))
+    assert.equal(pollParams.get('web_id'), null)
+    assert.match(pollParams.get('sign'), /^[0-9a-f]{64}$/)
+    assert.equal(pollCall.init.headers['user-agent'], 'DoubaoCli/3.50.3')
+    assert.equal(pollCall.init.headers['x-tt-passport-csrf-token'], undefined)
     assert.match(pollCall.init.headers['x-tt-passport-aid-sign'], /^[0-9a-f]{64}$/)
-    assert.match(pollCall.init.headers.cookie, /ttwid=ttwid-1/)
-    assert.equal(pollCall.init.headers['x-tt-passport-csrf-token'], 'csrf-1')
-    const homeCall = calls.find(call => call.url === 'https://www.doubao.com/')
-    assert.equal(homeCall.init.redirect, 'manual')
+    const callbackCall = calls.find(call => call.url === 'https://www.doubao.com/passport/web/callback?code=xyz')
+    assert.equal(callbackCall.init.headers['user-agent'], 'DoubaoCli/3.50.3')
     const chatCall = calls.find(call => call.url === 'https://www.doubao.com/chat/')
-    assert.ok(chatCall, '应跟随首页 302 到 /chat/ 收集 ttwid')
-    assert.ok(calls.some(call => call.url === 'https://www.doubao.com/chat/login'), '应访问登录页补充 Cookie')
+    assert.ok(chatCall, '应跟随登录回调重定向收集 Cookie')
 
     assert.equal(existsSync(statePath), true)
     const saved = JSON.parse(readFileSync(statePath, 'utf8'))
     assert.match(saved.cookies, /sessionid=session-abc/)
     assert.match(saved.cookies, /sid_guard=guard-1/)
     assert.match(saved.cookies, /ttwid=ttwid-1/)
-    assert.match(saved.cookies, /hook_slardar_session_id=slardar-1/)
-    assert.match(saved.device.deviceId, /^7\d{15}$/)
-    assert.match(saved.device.webId, /^76\d{17}$/)
-    assert.match(saved.device.fp, /^verify_[A-Za-z0-9]{8}_[A-Za-z0-9]{8}_[A-Za-z0-9]{4}_[A-Za-z0-9]{4}_[A-Za-z0-9]{4}_[A-Za-z0-9]{12}$/)
-    assert.equal(saved.device.deviceId.length > 10, true)
+    assert.equal(saved.device.deviceId, qrParams.get('did'))
+    assert.equal(saved.device.webId.length > 10, true)
+    assert.equal(saved.device.fp, `verify_${qrParams.get('did')}`)
+    assert.equal(saved.device.iid, qrParams.get('iid'))
 
     assert.equal(auth.status().loggedIn, true)
     assert.equal(auth.status().source, '直连登录')
@@ -865,11 +990,14 @@ test('createDirectAuth：扫码 2046 身份验证 → 发送短信验证码 → 
     if (href.includes('/passport/web/get_qrcode/')) {
       return jsonResponse({
         data: { token: 'qr-mfa', qrcode: 'data:image/png;base64,AAAA', expire_time: Math.floor(Date.now() / 1000) + 300 },
-      })
+      }, { headers: { 'set-cookie': 'passport_csrf_token=csrf-mfa-qr; Path=/; Domain=.doubao.com' } })
     }
     if (href.includes('/passport/web/check_qrconnect/')) {
       pollStep += 1
       pollUrls.push(href)
+      if (String(init?.headers?.cookie ?? '') !== '') {
+        return jsonResponse({ data: { error_code: 2035, description: '非法请求' }, message: 'error' })
+      }
       if (pollStep === 1) {
         return jsonResponse({
           data: {
@@ -911,6 +1039,7 @@ test('createDirectAuth：扫码 2046 身份验证 → 发送短信验证码 → 
       statePath,
       getConfig: () => ({ checkinCookie: '' }),
       discoverCookie: async () => undefined,
+      loadCliSession: () => undefined,
       log: { warn() {}, debug() {} },
     })
     const started = await auth.startLogin()
@@ -930,6 +1059,7 @@ test('createDirectAuth：扫码 2046 身份验证 → 发送短信验证码 → 
     const sendCall = calls.find(call => call.url.includes('/passport/web/send_code/'))
     assert.equal(sendCall.init.method, 'POST')
     assert.equal(sendCall.init.headers['content-type'], 'application/x-www-form-urlencoded')
+    assert.equal(sendCall.init.headers.cookie, undefined, 'MFA 接口同样不应回传预登录 Cookie')
     assert.match(sendCall.init.headers['x-tt-passport-aid-sign'], /^[0-9a-f]{64}$/)
     const sendUrl = new URL(sendCall.url)
     assert.equal(sendUrl.origin, 'https://accounts.doubao.com')
@@ -948,6 +1078,7 @@ test('createDirectAuth：扫码 2046 身份验证 → 发送短信验证码 → 
     assert.equal(verified.loggedIn, true)
     const validateCall = calls.find(call => call.url.includes('/passport/web/validate_code/'))
     assert.equal(validateCall.init.method, 'POST')
+    assert.equal(validateCall.init.headers.cookie, undefined, '校验验证码接口同样不应回传预登录 Cookie')
     const validateBody = new URLSearchParams(validateCall.init.body)
     assert.equal(validateBody.get('code'), '343736313033', 'code 应按官方 SDK 做 XOR5-hex 编码')
     assert.equal(validateBody.get('type'), '3737')
@@ -971,6 +1102,7 @@ test('createDirectAuth：未扫码登录时回退到手动配置的 Cookie 与�
       statePath: join(dir, 'direct-auth.json'),
       getConfig: () => ({ checkinCookie: 'Cookie: foo=1; sessionid=manual-cookie' }),
       discoverCookie: async () => undefined,
+      loadCliSession: () => undefined,
     })
     assert.equal(await auth.resolveCookie(), 'foo=1; sessionid=manual-cookie')
     assert.equal(auth.status().loggedIn, true)
@@ -981,10 +1113,160 @@ test('createDirectAuth：未扫码登录时回退到手动配置的 Cookie 与�
       statePath: join(dir, 'missing.json'),
       getConfig: () => ({ checkinCookie: '' }),
       discoverCookie: async () => ({ cookie: 'sessionid=local-browser; x=1', source: 'Chrome' }),
+      loadCliSession: () => undefined,
     })
     assert.equal(await discoveredAuth.resolveCookie(), 'sessionid=local-browser; x=1')
     assert.equal(discoveredAuth.status().loggedIn, true)
     assert.equal(discoveredAuth.status().source, 'Chrome')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createDirectAuth：本机 CLI 登录态存在时优先复用 CLI Cookie 与设备 ID', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doubao-direct-cli-'))
+  try {
+    const cliSession = {
+      cookie: 'sessionid=cli-session; ttwid=cli-ttwid',
+      source: '豆包 CLI',
+      userId: '3609077808366119',
+      deviceId: '1439682693966540',
+      savedAt: '2026-12-20T08:51:40.420Z',
+      expiresAt: Date.now() + 60_000,
+    }
+    const auth = createDirectAuth({
+      fetchImpl: async () => { throw new Error('不应发起请求') },
+      statePath: join(dir, 'direct-auth.json'),
+      getConfig: () => ({ checkinCookie: 'sessionid=manual-cookie' }),
+      discoverCookie: async () => ({ cookie: 'sessionid=local-browser', source: 'Chrome' }),
+      loadCliSession: () => cliSession,
+      log: { warn() {}, debug() {} },
+    })
+    assert.equal(auth.status().loggedIn, true)
+    assert.equal(auth.status().source, '豆包 CLI')
+    assert.equal(auth.status().savedAt, cliSession.savedAt)
+    assert.match(auth.status().message, /豆包 CLI/)
+    assert.equal(await auth.resolveCookie(), 'sessionid=cli-session; ttwid=cli-ttwid')
+    const device = auth.deviceParams()
+    assert.equal(device.deviceId, '1439682693966540')
+    assert.equal(device.fp, 'verify_1439682693966540')
+    assert.match(device.webId, /^76\d{17}$/)
+    assert.equal(auth.deviceParams().webId, device.webId, '同一会话内设备 webId 应保持稳定')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function writePaddedString(buffer, offset, value) {
+  const bytes = Buffer.from(String(value), 'utf8')
+  buffer.writeUInt32LE(bytes.length, offset)
+  bytes.copy(buffer, offset + 4)
+  const padded = Math.ceil(bytes.length / 4) * 4
+  buffer.fill(0, offset + 4 + bytes.length, offset + 4 + padded)
+  return offset + 4 + padded
+}
+
+function buildCliSessionPlain({ userId = '3609077808366119', generation = 'A1B2C3D4E5F60718293A4B5C6D7E8F90', cookies = [] }) {
+  const records = cookies.map(cookie => {
+    const chunks = []
+    const strBuf = Buffer.alloc(4 + Math.ceil(Buffer.byteLength(cookie.name) / 4) * 4 + 4 + Math.ceil(Buffer.byteLength(cookie.value) / 4) * 4 + 4 + Math.ceil(Buffer.byteLength(cookie.domain ?? '.doubao.com') / 4) * 4 + 4 + Math.ceil(Buffer.byteLength(cookie.path ?? '/') / 4) * 4)
+    let off = 0
+    off = writePaddedString(strBuf, off, cookie.name)
+    off = writePaddedString(strBuf, off, cookie.value)
+    off = writePaddedString(strBuf, off, cookie.domain ?? '.doubao.com')
+    off = writePaddedString(strBuf, off, cookie.path ?? '/')
+    const tail = Buffer.alloc(68)
+    if (cookie.expiresAt !== undefined && cookie.expiresAt > 0) {
+      tail.writeBigUInt64LE(BigInt(Math.floor(cookie.expiresAt + 11_644_473_600_000) * 1000), 8)
+    }
+    chunks.push(strBuf, tail)
+    return Buffer.concat(chunks)
+  })
+  const recordsBuf = Buffer.concat(records)
+  const header = Buffer.alloc(88)
+  header.writeUInt32LE(2, 4)
+  let off = 8
+  off = writePaddedString(header, off, userId)
+  off = writePaddedString(header, off, generation)
+  header.writeUInt32LE(4, 64)
+  header.writeUInt32LE(0, 68)
+  header.writeUInt32LE(recordsBuf.length, 72)
+  header.writeUInt32LE(recordsBuf.length - 4, 76)
+  header.writeUInt32LE(1, 80)
+  header.writeUInt32LE(cookies.length, 84)
+  const whole = Buffer.concat([header, recordsBuf])
+  whole.writeUInt32LE(whole.length - 4, 0)
+  return whole
+}
+
+test('cli-session：解析 CLI Cookie 二进制存储、entropy 与 auth status 文本', () => {
+  const now = 1_800_000_000_000
+  const plain = buildCliSessionPlain({
+    generation: '0123456789ABCDEF0123456789ABCDEF',
+    cookies: [
+      { name: 'sessionid', value: 'sid-1', expiresAt: now + 3_600_000 },
+      { name: 'ttwid', value: 'tw-1', expiresAt: now + 3_600_000 },
+      { name: 'expired_cookie', value: 'old', expiresAt: now - 1000 },
+      { name: 'other_site', value: 'x', domain: '.example.com', expiresAt: now + 3_600_000 },
+    ],
+  })
+  const parsed = parseCliSession(plain, { now })
+  assert.equal(parsed.userId, '3609077808366119')
+  assert.equal(parsed.generation, '0123456789ABCDEF0123456789ABCDEF')
+  assert.equal(parsed.cookies, 'sessionid=sid-1; ttwid=tw-1')
+  assert.equal(parsed.expiresAt, now + 3_600_000)
+  assert.equal(
+    buildCliSessionEntropy({ userId: 'u1', deviceId: 'd1' }),
+    '{"aid":"1072024","did":"d1","environment":"production","format":1,"iid":"","product":"doubao-cli","scope":"doubao-cli-pc-login","user_id":"u1"}',
+  )
+  assert.deepEqual(
+    parseCliAuthStatus('登录成功，账号已通过验证\n用户 ID：3609077808366119\n设备 ID：1439682693966540\n'),
+    { userId: '3609077808366119', deviceId: '1439682693966540' },
+  )
+})
+
+test('cli-session：Windows 登录存储使用 DCSW1 + DPAPI entropy 解密', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doubao-cli-session-'))
+  const userId = '3609077808366119'
+  const deviceId = '1439682693966540'
+  const now = 1_800_000_000_000
+  const plain = buildCliSessionPlain({
+    userId,
+    cookies: [
+      { name: 'sessionid', value: 'sid-cli', expiresAt: now + 3_600_000 },
+      { name: 'ttwid', value: 'tw-cli', expiresAt: now + 3_600_000 },
+    ],
+  })
+  try {
+    mkdirSync(join(dir, userId), { recursive: true })
+    writeFileSync(join(dir, 'account'), JSON.stringify({ format: 1, user_id: userId }))
+    writeFileSync(join(dir, userId, 'session'), Buffer.concat([Buffer.from('DCSW1'), Buffer.from('cipher-bytes')]))
+    let seenBlob = ''
+    let seenEntropy = ''
+    const loaded = loadCliSession({
+      loginRoot: dir,
+      platform: 'win32',
+      cliPath: 'fake-doubao.exe',
+      now,
+      useCache: false,
+      decrypt(blob, entropy) {
+        seenBlob = blob.toString()
+        seenEntropy = entropy.toString()
+        return plain
+      },
+      queryAuthStatus(path) {
+        assert.equal(path, 'fake-doubao.exe')
+        return { userId, deviceId }
+      },
+    })
+    assert.ok(loaded)
+    assert.equal(seenBlob, 'cipher-bytes')
+    assert.equal(seenEntropy, buildCliSessionEntropy({ userId, deviceId }))
+    assert.equal(loaded.source, '豆包 CLI')
+    assert.equal(loaded.userId, userId)
+    assert.equal(loaded.deviceId, deviceId)
+    assert.equal(loaded.cookie, 'sessionid=sid-cli; ttwid=tw-cli')
+    assert.equal(loaded.expiresAt, now + 3_600_000)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1056,6 +1338,11 @@ test('直连工具协议：解析标签 JSON、流式截取与非法内容回退
   assert.match(instructions, /禁止调用豆包内置/)
   assert.match(instructions, /Linux 沙箱/)
   assert.match(instructions, /get_weather/)
+  assert.ok(instructions.indexOf('DSH 工具调用协议') > instructions.indexOf('"get_weather"'), '调用协议应放在工具清单之后，避免被超长工具 JSON 冲淡')
+  assert.match(instructions, /禁止只回复/)
+  assert.match(instructions, /read\(\.\.\.\)/)
+  assert.ok(instructions.indexOf('[立即执行：强制要求]') > instructions.indexOf('"get_weather"'), '强制调用要求应位于最末尾')
+  assert.match(instructions, /<dsh_tool_call>\{"name":"read","arguments":\{"file_path":"实际文件路径"\}\}<\/dsh_tool_call>/)
 
   assert.deepEqual(parseDirectToolCalls('```json\n{"name":"get_weather","arguments":{"city":"上海"}}\n```', tools), [
     { name: 'get_weather', arguments: '{"city":"上海"}' },
@@ -1241,6 +1528,21 @@ test('适配器：工具结果历史压平带工具名与失败标记', () => {
   assert.match(prompt, /\[工具调用 read\(\{"file_path":"a.txt"\}\)\]/)
   assert.match(prompt, /\[工具结果（read，失败）\]\n文件不存在/)
   assert.match(prompt, /\[用户\]\n换一个路径/)
+})
+
+test('适配器：提示词过长时压缩较早的工具结果并保留最近 3 条', () => {
+  const messages = []
+  for (let i = 0; i < 10; i += 1) {
+    messages.push({ role: 'tool', content: [{ type: 'text', text: `BODY${i}${'z'.repeat(16000)}END${i}` }] })
+  }
+  messages.push({ role: 'user', content: [{ type: 'text', text: '继续' }] })
+  const prompt = flattenMessages(messages, { maxChars: 260000 })
+  assert.match(prompt, /较早的工具结果已省略 \d+ 字符/)
+  assert.ok(!prompt.includes(`BODY0${'z'.repeat(16000)}END0`), '最早的工具结果应被压缩')
+  for (const idx of [7, 8, 9]) {
+    assert.ok(prompt.includes(`BODY${idx}${'z'.repeat(16000)}END${idx}`), `最近的工具结果 ${idx} 应完整保留`)
+  }
+  assert.ok(prompt.length < 80000, `压缩后长度应明显下降，实际 ${prompt.length}`)
 })
 
 test('适配器：直连模式失败时带 DOUBAO_DIRECT_ERROR 与可操作提示', async () => {

@@ -213,8 +213,8 @@ CLI 的 `writeSSE*` 状态机负责把这些 patch 合并成完整 message 列�
 ### 3.4 原生层（`doubao.exe`）接口
 
 - 登录（Passport）：
-  - `https://accounts.doubao.com/passport/web/get_qrcode/`（获取二维码）
-  - `https://accounts.doubao.com/passport/web/check_qrconnect/`（轮询扫码结果）
+  - `https://accounts.doubao.com/passport/web/get_qrcode/`（获取二维码；CLI 参数：`aid=1072024`、`did/device_id/iid`、`version_code=2.41.1`、`passport_jssdk_version=5.4.1`、`passport_jssdk_type=lite`、`device_platform=desktop`、`next` + `ts/sign/qs`，UA `DoubaoCli/3.50.3`、`x-tt-passport-aid-sign`）
+  - `https://accounts.doubao.com/passport/web/check_qrconnect/`（轮询扫码结果；在以上参数基础上加 `token`，同样需带 `next`；取码/轮询请求不能回传 `passport_csrf_token` 等 Cookie，否则返回 `error_code=2035`「非法请求」）
   - `https://accounts.doubao.com/passport/web/logout/`
   - `https://accounts.doubao.com/passport/account/info/v2/?account_sdk_source=web&sdk_version=2.2.11-doubao.0`
   - `https://accounts.doubao.com/passport/doubao/security_token_beat/`
@@ -365,14 +365,15 @@ conversation_init_ext: JSON.stringify({ agent_task_param: "<同上结构>" })   
 
 | 项 | 官方 CLI | 插件现状 | 建议 |
 | --- | --- | --- | --- |
-| baseURL / botId / aid | `https://www.doubao.com` / `7338286299411103781` / `1072024` | 相同 | 一致 |
-| 公共 query | `runtime=web`、`runtime_version=3.50.3`、`web_platform=desktop`、`doubao_device_platform=desktop`、`pkg_type=inhouse_version`、`pc_version`(UA 前三段)、`client_platform=pc_client`、`fp=verify_<id>` | `web_platform=browser`、`doubao_device_platform=web`、`pkg_type=release_version`、`pc_version=3.36.0`、额外 `web_id/tea_uuid/tz_name/web_tab_id` | 当前可正常调通；**`pc_version` 必须 ≥2.x**，否则 `brief_list` 不下发模型菜单 |
-| 请求头 | 仅 `Agw-Js-Conv: str`（Cookie 由原生 Jar 注入） | 额外 `x-tt-passport-csrf-token/origin/referer/UA/cookie` | 无害，可保留 |
+| baseURL / botId / aid | `https://www.doubao.com` / `7338286299411103781` / `1072024` | 登录 passport 原用网页 `497858`；`/chat/completion` 曾也用 `497858`（网页 aid + 浏览器指纹） | 已修正：`/chat/completion` 改用 CLI 的 `aid=1072024`；扫码登录/轮询也已对齐 CLI（`aid=1072024`、desktop、SDK 5.4.1 lite、`did/iid`、`next`），`brief_list` 仍用网页 `aid=497858`。web aid 重复请求会触发 `shark_admin` 风控验证（表现为 710022004 `rate limited`） |
+| 登录态存储 | `%LOCALAPPDATA%\doubao_cli\doubao-cli-pc-login\<user_id>\session`：`DCSW1` 魔数 + DPAPI（entropy 为 `{"aid":"1072024","did":"…","environment":"production","format":1,"iid":"","product":"doubao-cli","scope":"doubao-cli-pc-login","user_id":"…"}`）+ 小端对齐二进制 Cookie 存储 | 直连原只读 `direct-auth.json`/浏览器 Cookie，不复用 CLI 登录态 | 已修正：`lib/cli-session.js` 只读解密并解析 CLI 会话 Cookie；存在 CLI 登录态时优先复用其 Cookie 与 `did` |
+| 公共 query | `runtime=web`、`runtime_version=3.50.3`、`web_platform=desktop`、`doubao_device_platform=desktop`、`pkg_type=inhouse_version`、`pc_version`(UA 前三段)、`client_platform=pc_client`、`fp=verify_<id>` | `/chat/completion` 曾用 `web_platform=browser`、`doubao_device_platform=web`、`pkg_type=release_version`、`pc_version=3.36.0`、额外 `web_id/tea_uuid/tz_name/web_tab_id` | 已修正：`/chat/completion` 对齐 CLI 参数（`device_platform=web`、`doubao_device_platform=desktop`、`web_platform=desktop`、`pkg_type=inhouse_version`、`pc_version/doubao_pc_version/runtime_version=3.50.3`、`client_platform=pc_client`、`fp=verify_<deviceId>`）；`brief_list` 仍用网页参数 |
+| 请求头 | 仅 `Content-Type: application/json; encoding=utf-8`、`Agw-Js-Conv: str`、桌面端 UA `DoubaoCli/3.50.3`（Cookie 由原生 Jar 注入） | `/chat/completion` 曾带浏览器 UA、`origin`、`referer`、`x-tt-passport-csrf-token` | 已修正：`/chat/completion` 对齐 CLI 请求头（`user-agent: DoubaoCli/3.50.3`+cookie）；网页指纹 + web aid 会触发 shark_admin 风控验证 |
 | 模型默认项 | `switch_memory_v2.default_select_model_by_mode_id[modeId]` → mode.default_model → 第一个 | 已修正：按 CLI 链路取默认模型，旧字段 `menu.*` 仅作兼容兜底 | 已对齐 |
 | 默认推理强度 | `default_reasoning_effort`（会话记忆）或 `default_level` 归一化，兜底第一个可选档位 | 已修正：优先会话记住的 `default_reasoning_effort`（可选时），否则 `default_level`，再兜底首档 | 已对齐 |
 | 模型过滤 | `use_mode_model_list===true` 时不过滤 `support_models` | 已修正：`use_mode_model_list===true` 直接用模式自带 `model_list` 且不再按 `support_models` 过滤 | 已对齐 |
 | 请求体 option | 含 `support_lazy_fetch_stream`、`general_task_param`、`recovery_option`、`message_storage_type`、`related_deleted_message_ids`、`connector_info_list`、`moa_model_name`、`user_context` 等；无 `conversation_init_option`/`action_bar_skill_id`/`is_ai_playground`/`chat_ability` | 相反 | 非必需；如遇接口字段校验再对齐 |
-| 错误分类 | `login_required` 6 码 + `capacity_exceeded` 2 码 + `permission_denied` 等；HTTP 401/403/429/5xx；响应头 `x-tt-flow-login`/`x-tt-agw-login==="0"` | 已修正：补 `710022004`/`710012007` 限流码、响应头登录失效与 HTTP 401 映射 | 已对齐 |
+| 错误分类 | `login_required` 6 码 + `capacity_exceeded` 2 码 + `permission_denied` 等；HTTP 401/403/429/5xx；响应头 `x-tt-flow-login`/`x-tt-agw-login==="0"` | 已修正：补 `710022004`/`710012007` 限流码、响应头登录失效与 HTTP 401 映射；`STREAM_ERROR` 的 `extra.decision` 若为 `shark_admin` + `verify`（如 `subtype: semantic_reasoning`）则归类为风控验证、不自动重试 | 已对齐 |
 | `agent_mode` | Work/Task 模式（`agent_mode=1`）会启用豆包服务端云沙箱、内置 Bash、文件操作（SSE `block_type` 10019/10024）并自行跑工具循环 | 直连请求曾按模式原值发 `1`，模型在豆包 Linux 沙箱里调用原生工具，看不到本机文件，也不按 DSH 标签协议输出 | 已修正：直连固定发 Chat 模式 `agent_mode=2`（保留 `mode_id`），模型按 `<dsh_tool_call>` 标签调用 DSH 本地工具 |
 | SSE | 序号去重、心跳、重试/续流、`FETCH_STREAM`→`/chat/async/chunk_stream`、`ASYNC_CHUNK_SNAPSHOT` | 简化实现：顺序读取、无续流 | 单轮直连场景够用；如需长任务/断线重连可补 `start_seq`/续流 |
 | 高级能力 | IM 信封接口（会话列表/历史/停止/改名/删除/归档/搜索）、WS 通知、`general_task_param` + 本地 sandbox | 仅单轮 stateless `/chat/completion` | 如需在插件里支持多轮原生会话/任务模式，可按第 3、6 节接入 |
