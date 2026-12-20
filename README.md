@@ -1,12 +1,15 @@
 # dsh-connect-doubao-cli
 
-把本机 **豆包 CLI（`doubao`）** 接入 **DeepSeek Harness（DSH）** 的插件：把 CLI 当前登录账号可用的模型注册成 DSH 的一个模型供应商（`doubao-cli`），在 DSH 里选这些模型对话时，实际调用的是豆包 CLI，消耗的是豆包 CLI 登录账号的额度。
+把本机 **豆包 CLI（`doubao`）** 或 **豆包网页账号（直连模式）** 接入 **DeepSeek Harness（DSH）** 的插件：把当前登录账号可用的模型注册成 DSH 的一个模型供应商（`doubao-cli`），在 DSH 里选这些模型对话时，实际调用的是豆包 CLI 或豆包网页大模型接口，消耗的是对应账号的额度。
 
-- 模型目录实时来自 `doubao model list --json`（如 Auto、豆包 2.2 Turbo、豆包 2.1 Lite、DeepSeek V4、Kimi K3、GLM 5.4、Qwen 4 等，具体以账号实际返回为准）。
-- 每轮推理强度（low / medium / high / xhigh / max）直接映射为 `doubao --effort`，并带出 CLI 返回的默认强度。
+连接方式可在 **设置 →「豆包 CLI」→「连接模式」** 随时切换（默认 **代理模式**，通过 `doubao` CLI 调用）：
+
+- **代理模式（默认）**：复用本机 `doubao` CLI 的登录态；模型目录实时来自 `doubao model list --json`（如 Auto、豆包 2.2 Turbo、豆包 2.1 Lite、DeepSeek V4、Kimi K3、GLM 5.4、Qwen 4 等，具体以账号实际返回为准）。
+- **直连模式**：在设置页用豆包网页账号**扫码登录**（豆包 App 或飞书 App 扫码确认）后，直接请求豆包网页大模型接口（`/chat/completion` SSE），不启动 CLI 子进程、无冷启动等待；模型目录来自豆包网页接口（登录前或接口异常时可回退到 CLI 模型目录）；真实思考内容实时显示在「思考」块；支持调用 DSH 工具（模型按提示词协议输出工具调用标签，适配器转成 DSH 原生 `tool-call` 块，由 DSH 正常审批、执行并按原生工具卡片展示，工具结果再压平回传模型）。
+- 每轮推理强度（low / medium / high / xhigh / max）直接映射为 `doubao --effort`（代理模式）或接口的 `reasoning_effort` 档位（直连模式），并带出模型返回的默认强度。
 - 一次 DSH 模型调用默认 = 一次 `doubao -p <prompt> --output-format stream-json`（稳定通道）；也可切换为 `doubao acp serve`（ACP 通道），把 DSH 工具集通过内置 stdio MCP server 注入豆包，让豆包真正调用 DSH 的工具。文本增量实时转成 DSH 的流式 chunk，执行途中的工具调用与工具结果以「思考」过程块实时显示；步骤间的文字思考放进独立的思考块。
-- 每轮都是无状态调用：把 DSH 给出的完整对话压平后交给 CLI / ACP（新建会话），不复用 CLI 侧 session，因此没有会话失效、历史回放与跨轮状态问题。
-- 不需要 API Key，只复用本机 `doubao` CLI 的登录态；唯一运行时依赖是宿主同款的 `@deepseek-ai/schemastery`（用于导出可编辑配置 schema）。
+- 每轮都是无状态调用：把 DSH 给出的完整对话压平后交给 CLI / ACP / 豆包网页接口（新建会话），不复用会话历史，因此没有会话失效、历史回放与跨轮状态问题。
+- 不需要 API Key，只复用本机 `doubao` CLI 或豆包网页账号的登录态；唯一运行时依赖是宿主同款的 `@deepseek-ai/schemastery`（用于导出可编辑配置 schema）。
 - 每日 **自动签到领额度**：每天定时（北京时间，默认 08:10）用本机豆包登录态打开官方活动页领取「每日签到」额度；启动时若今天还没签且已过签到时刻会尽快补签，设置页可查看今日状态并「立即签到」。
 - **账号积分展示**：设置页状态条显示豆包账号剩余可用积分（订阅概览接口的 `total_remaining_amount`，与网页版「余额」一致）并支持「刷新积分」；在聊天页选中「豆包 CLI」模型时，输入框右侧（模型选择器旁）会显示一个小巧的积分角标，每 10 分钟自动刷新。
 - 在 DSH **设置 →「豆包 CLI」**（或「插件」页里本插件条目的配置区）直接可视化调整全部参数，修改后即时保存并生效，无需点保存按钮，也无需改 YAML 或重启。
@@ -14,13 +17,15 @@
 ## 前置条件
 
 1. DSH `0.3.0-rc.x`。
-2. 本机已安装豆包 CLI，且已登录：
+2. **代理模式（默认）**：本机已安装豆包 CLI，且已登录：
 
 ```bash
 doubao --version
 doubao auth status     # 输出「登录成功」即可
 doubao model list --json | head -c 300
 ```
+
+3. **直连模式（可选）**：无需安装豆包 CLI；在 DSH 设置 →「豆包 CLI」→「连接模式」选「直连模式」，再在「直连登录」面板点「扫码登录」，用豆包 App（或飞书 App）扫码并确认即可（登录态落盘在本机，之后可长期复用）。
 
 ## 安装
 
@@ -57,15 +62,16 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 
 | 分组 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| 基本设置 | `mode` | `proxy` | 连接模式：`proxy` = 代理模式（通过本机 `doubao` CLI 调用，默认）；`direct` = 直连模式（豆包网页账号扫码登录后直接请求豆包网页大模型接口，并支持按 DSH 原生工具调用展示/执行 DSH 工具）；切换后自动重新加载模型目录 |
 | 基本设置 | `enableProvider` | `true` | 是否注册模型供应商；关闭后模型选择器不再出现「豆包 CLI」分组 |
-| 基本设置 | `cliPath` | `''` | `doubao` 可执行文件路径或命令名；留空按 PATH 查找；修改后自动重新探测并刷新目录 |
+| 基本设置 | `cliPath` | `''` | `doubao` 可执行文件路径或命令名；留空按 PATH 查找；修改后自动重新探测并刷新目录（代理模式必需；直连模式下仅作为模型目录回退） |
 | 基本设置 | `workspace` | `''` | CLI 的 `-C` 工作目录（绝对路径）；留空用 DSH 宿主进程当前目录 |
 | 调用参数 | `timeoutSeconds` | `900` | 单次 CLI 任务超时（10–3600 秒）。首版 300 秒偏短：CLI 冷启动 + 工具调用可能数分钟 |
 | 调用参数 | `concurrency` | `1` | 最大并发 CLI 任务数（1–8）；主回复与会话标题等辅助请求共用队列，单账号建议保持 1 |
 | 调用参数 | `permissionMode` | `ask_risky` | CLI 工具审批：`ask_always` / `ask_risky` / `always_allow`；非交互模式下需要审批的动作会被自动拒绝，需要读写文件/执行命令时可改 `always_allow` |
 | 调用参数 | `effort` | `''` | 默认推理强度：`low` / `medium` / `high` / `xhigh` / `max`；留空跟随所选模型自己的默认档位，仅当 DSH 未显式指定且模型支持时生效 |
 | 调用参数 | `includeSystemPrompt` | `true` | 是否把 DSH 系统提示词一起发给豆包 CLI；关闭可明显缩短提示词，但模型看不到 DSH 的环境与指令说明 |
-| 调用参数 | `thinkingNarration` | `true` | 是否引导豆包在每次回答或调用工具前先写一段以「💭」开头的思考文字，并放进独立的思考块显示；豆包 CLI 不透出隐藏思维链，关闭后模型静默输出 |
+| 调用参数 | `thinkingNarration` | `true` | 是否引导豆包在每次回答或调用工具前先写一段以「💭」开头的思考文字，并放进独立的思考块显示；豆包 CLI 不透出隐藏思维链，关闭后模型静默输出（仅代理模式生效；直连模式透出模型真实思考块，不追加旁白引导） |
 | 调用参数 | `maxPromptChars` | `260000` | 压平提示词上限（字符），超出时保留最新对话并截断较早历史 |
 | 调用参数 | `extraArgs` | `[]` | 追加给 CLI 的额外参数（高级用法，每个数组元素是一个独立参数） |
 | 工具调用（ACP） | `transport` | `stream-json` | 与豆包 CLI 的通信通道：`stream-json` = CLI 内部执行工具、DSH 工具不可调用（默认，稳定）；`acp` = 通过 ACP 把 DSH 工具注入豆包，豆包可真正调用 DSH 工具 |
@@ -78,18 +84,37 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 | 自动签到 | `checkinEnabled` | `true` | 每日自动签到领取豆包「天天领额度」活动的签到额度 |
 | 自动签到 | `checkinHour` | `8` | 每日签到时刻（北京时间，小时 0–23） |
 | 自动签到 | `checkinMinute` | `10` | 每日签到时刻（分钟 0–59） |
-| 自动签到 | `checkinCookie` | `''` | 手动指定的 doubao.com 登录 Cookie（含 `sessionid=...`）；留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态 |
+| 自动签到 | `checkinCookie` | `''` | 手动指定的 doubao.com 登录 Cookie（含 `sessionid=...`）；留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态；直连模式下也作为未扫码登录时的 Cookie 回退来源 |
 
 > 设置页的「模型目录 → 模型列表」会列出豆包 CLI 返回的全部模型并带勾选框：取消勾选即隐藏该模型（写入 `hiddenModelIds`），「刷新模型目录」可拉取 CLI 最新列表。`extraArgs` 会显示为空格/换行分隔的文本，自动保存时转回字符串数组。
+
+## 连接模式与直连登录
+
+- **切换方式**：设置页「基本设置 → 连接模式」选「直连模式」/「代理模式」，即时保存并生效（无需重启）；状态条会显示当前模式与登录状态。默认 `proxy`。
+- **扫码登录**：直连模式下在设置页「直连登录（直连模式）」面板点「扫码登录」，用**豆包 App（或飞书 App）**扫码并在手机上确认（确认后保持页面打开，状态自动轮询刷新）。扫码登录请求已对齐官方网页 passport 协议（`accounts.doubao.com`，携带 `fp/verifyFp`、`ts`、`sign/qs`、`account_sdk_source_info`、`x-tt-passport-aid-sign` 等 SDK 参数）。若服务端返回 `2046`「为保证账号安全，暂不支持此操作」（账号风控二次验证/MFA），面板会保留本次登录会话并展示「账号身份验证」，默认支持**短信验证码验证**：发送验证码（`/passport/web/send_code/`）→ 输入 6 位验证码提交（`/passport/web/validate_code/`）→ 校验通过后自动重发 `check_qrconnect` 完成登录并保存登录态；最近一次原始响应会落盘到 `direct-auth.json.last-response.json` 便于排查。面板提供「重新扫码登录」「退出直连登录」与「测试直连」（用默认模型发一条极短消息验证接口与登录态）。
+- **登录态持久化**：Cookie 与设备参数保存在 `$DSH_HOME/connect-doubao-cli/direct-auth.json`（权限 0600）。直连接口的 Cookie 解析顺序：直连落盘 Cookie → 配置的 `checkinCookie` → 本机自动发现的豆包工作桌面端 / Chromium 浏览器登录态（探测结果缓存 60 秒）。
+- **模型目录**：直连模式通过 `/alice/slot/action_bar_v3/brief_list` 拉取网页接口的模型菜单（模型 id、名称、推理强度档位、默认模型与额外参数）；默认模型按官方 CLI 规则取 `switch_memory_v2.default_select_model_by_mode_id[modeId]` → 当前模式 `default_model` → 首个模型，默认推理强度优先取会话记住的 `default_reasoning_effort` 或模型 `default_level`，不可用时回落首档；已登录时会与代理模式同样出现在 DSH 模型选择器；尚未登录或网页接口异常时，若本机 CLI 可用会回退使用 `doubao model list --json` 的目录。
+- **调用方式**：每轮把压平后的完整提示词作为一条用户消息 POST 到 `/chat/completion`（SSE 流式），请求体带上 `option.model_config`（`model_item_key` / `model_extra_params` / `reasoning_effort`）与 `aggregate_params` 等网页端字段；无论模型来自模型菜单的哪个模式，`option.agent_mode` 与 `aggregate_params.agent_mode` 都固定发 Chat 模式 `2`（`mode_id` 仍保留原值）——Work/Task 模式（`agent_mode=1`）会启用豆包服务端云沙箱/内置 Bash/云盘工具并自行跑工具循环，模型会误以为在豆包 Linux 沙箱里、看不到本机项目，也不会按 DSH 标签协议调用工具。SSE 的正文增量、真实思考块（`block_type` 10040 / 10000）、搜索与工具事件分别转成 DSH 的文本 / 思考 / 过程块。
+- **DSH 工具调用**：直连模式下若 DSH 请求带有 `tools`，适配器会把工具清单与调用协议（`<dsh_tool_call>{"name":"…","arguments":{…}}</dsh_tool_call>`）附加到提示词末尾，并明确禁止调用豆包内置工具/云沙箱；模型输出标签块后，适配器流式截取并转成 DSH 原生 `tool-call`（`block-start` / `tool-call-delta` / `block-end`，`finish.reason.kind = "tool-calls"`），由 DSH 自己审批并执行工具，前端按原生工具调用卡片展示；解析器兼容标签漏写 `</dsh_tool_call>`、多个开标签连续出现、多个 JSON 对象粘连以及标签内夹带说明文字；正文流与真实思考流（`block_type=10040`）都会过滤标签——模型把调用写进思考块时同样会转成原生 `tool-call` 并从思考内容中移除。下一轮请求里的工具调用与 `tool` 角色结果会压平为带工具名和失败标记的文本。模型未按协议输出或工具名不在清单内时按普通文本处理，不影响正常对话。
+- **登录失效**：接口返回登录失效错误码（如 `710012001`「登录已过期」等）、HTTP 401，或响应头 `x-tt-flow-login` / `x-tt-agw-login` 为 `0` 时，报错会提示「直连登录已失效，请在 DSH 设置 →「豆包 CLI」→「直连登录」重新扫码登录（或更新自动签到里的 Cookie）」。
+- **服务端限流**：接口返回限流错误码（`710022004`、`710012007`）、「当前服务访问频繁，请稍后重试」或 HTTP 429 时，识别为服务端频率限制：本轮尚无输出（正文/思考）会自动等待 2 秒、4 秒各重试一次；仍失败时提示稍等 10–30 秒再试。DSH 触发模型发现时复用模型目录缓存（有效期 `modelRefreshMinutes`），不重复请求 `brief_list`，减少触发限流的概率。
+- **与代理模式的区别**：直连模式不启动 CLI 子进程、无 CLI 冷启动延迟；DSH 工具通过提示词协议模拟原生工具调用（不是厂商原生 function calling），豆包服务端自带的搜索/记忆若被触发仍由服务端执行并只在过程块展示。需要 CLI 自带工具或 ACP 工具桥接时请用代理模式。
 
 ## 诊断
 
 插件注册了一个同源状态路由（沿用 webServer 默认鉴权）：
 
-- `GET /plugin/dsh-connect-doubao-cli/status`：CLI 是否安装/登录、版本、模型数量与列表、最近错误。
+- `GET /plugin/dsh-connect-doubao-cli/status`：CLI 是否安装/登录、版本、当前连接模式、直连登录状态、模型数量与列表、最近错误。
 - `POST /plugin/dsh-connect-doubao-cli/refresh`：强制刷新模型目录。
 - `POST /plugin/dsh-connect-doubao-cli/checkin`：立即执行一轮签到并返回最新状态（`status.checkin` 里有今日结果与下次执行时间）。
 - `POST /plugin/dsh-connect-doubao-cli/credit`：强制刷新账号积分并返回最新状态（`status.credit` 里有 `amount`、`updatedAt`、`refreshing`、`error`）。
+- `GET /plugin/dsh-connect-doubao-cli/direct/status`：直连登录状态（`loggedIn`、`source`、`message`、模型数量与直连错误）。
+- `POST /plugin/dsh-connect-doubao-cli/direct/login/start`：获取扫码登录二维码（返回 `loginId` 与 `qrDataUrl`）。
+- `POST /plugin/dsh-connect-doubao-cli/direct/login/poll`：轮询扫码状态（body `{ "loginId": "..." }`，返回 `waiting_scan` / `scanned` / `verification_required` / `confirmed` / `expired`；`verification_required` 时附带 `verification` 验证方式与脱敏手机号）。
+- `POST /plugin/dsh-connect-doubao-cli/direct/login/send-code`：MFA 发送短信验证码（body `{ "loginId": "..." }`）。
+- `POST /plugin/dsh-connect-doubao-cli/direct/login/verify-code`：MFA 提交短信验证码（body `{ "loginId": "...", "code": "123456" }`），校验通过后重发 `check_qrconnect` 并返回 `confirmed` / `verification_required` 等状态。
+- `POST /plugin/dsh-connect-doubao-cli/direct/logout`：退出直连登录并清理落盘登录态。
+- `POST /plugin/dsh-connect-doubao-cli/direct/test`：发送一条极短消息测试直连（body 可选 `{ "model": "..." }`），返回 `ok`、`text`、`thought`、`model`、`elapsedMs` 等。
 
 不启动 DSH 也可以在终端自检（`--call` 会真实消耗一次少量额度）：
 
@@ -130,7 +155,10 @@ npm test
 
 ## 工作原理与限制
 
-- **两种通道**：
+- **两种连接模式**：
+  - `mode=proxy`（默认，代理模式）：通过本机 `doubao` CLI 调用（下方两种通道二选一）。
+  - `mode=direct`（直连模式）：用豆包网页账号登录态直接请求豆包网页大模型接口（`/chat/completion`，SSE 流式），不依赖 CLI；每轮无状态调用，请求体里的模型参数来自网页模型菜单（`/alice/slot/action_bar_v3/brief_list`）；会透出模型真实思考块，不追加「💭」旁白引导；带 DSH 工具时通过提示词内 `<dsh_tool_call>` 标签协议把调用转成 DSH 原生 `tool-call` 块（`finish.reason.kind = "tool-calls"`），由 DSH 执行并把工具结果压平回传。
+- **两种通道（仅代理模式）**：
   - `transport=stream-json`（默认，稳定）：豆包 CLI 是自带工具循环的 Agent，工具由 CLI 内部完成，DSH 侧工具不会被调用；工具调用/结果作为 reasoning（「思考」）过程块显示，不混入正文、不带入下一轮历史。受 `permissionMode` 与 `workspace` 控制。
   - `transport=acp`（灰度）：通过 `doubao acp serve` 的 ACP v1 通道，把 DSH 工具集以内置 stdio MCP server 注入豆包（`session/new` 的 `mcpServers`），**豆包可真正调用 DSH 的工具**（`bash`/`read`/`skill` 等，受 `toolWhitelist` 限制）。工具经 DSH 工具运行时执行并审批，结果回写豆包继续推理。工具过程仍以 reasoning 过程块展示（不产生需 DSH 引擎二次执行的 `tool-call` 块）。每轮都新建 ACP 会话（`session/new`），不续接 CLI 侧历史。
 - **通道选择**：默认 `stream-json`；ACP 通道为新增能力，建议灰度验证后再切换。切换/回滚只需改 `transport` 配置，即时生效。
@@ -153,6 +181,8 @@ lib/checkin.js           每日签到调度、状态落盘与本机 Cookie 自�
 lib/checkin-browser.js   无头 Chrome（CDP 管道）打开官方活动页执行签到
 lib/checkin-utils.js     签到模块共用的 Cookie 小工具
 lib/credit.js            账号积分读取、缓存与刷新（直调订阅概览接口取剩余可用积分）
+lib/direct-auth.js       直连模式扫码登录、登录态落盘与 Cookie 解析
+lib/direct-api.js        直连模式豆包网页接口客户端（模型目录、请求体、SSE 流式解析、runTask）
 lib/acp-client.js        ACP v1 JSON-RPC 客户端（握手/会话/事件归一化/权限/超时）
 lib/acp-runner.js        ACP 运行器（每轮新会话 + 工具桥接，与 cli.runTask 同形）
 lib/dsh-home.js          解析 DSH 主目录（签到/积分缓存路径）
@@ -165,10 +195,12 @@ scripts/doubao-cli.test.mjs  单元测试（假 CLI）
 scripts/client.test.mjs  客户端模块、设置页与积分角标插槽测试
 scripts/checkin.test.mjs 签到解析、调度与状态落盘测试
 scripts/credit.test.mjs  积分读取、缓存与刷新测试
+scripts/direct.test.mjs  直连模式测试（扫码登录、模型目录解析、请求体、SSE 流式、适配器直连路由，全部 mock fetch）
 ```
 
 ## 版本记录
 
+- **0.7.0**：新增「直连模式」（`mode=direct`，默认仍为 `mode=proxy` 代理模式）——设置页「连接模式」可切换；新增直连登录面板（豆包/飞书 App 扫码登录、重新扫码、退出、测试直连），登录态落盘到 `$DSH_HOME/connect-doubao-cli/direct-auth.json`；直连模式直接请求豆包网页大模型接口（`/chat/completion` SSE）并把网页模型菜单注册给 DSH，透出真实思考块；新增 `lib/direct-auth.js`、`lib/direct-api.js`、`scripts/direct.test.mjs` 与 `direct/*` 诊断路由。
 - **0.6.1**：账号积分改为直调订阅概览接口取剩余可用积分（`quota_balance_overview.total_remaining_amount`），与网页版余额一致；不再取当日签到累计值、不再为读积分启动无头浏览器；缓存 TTL 改为 10 分钟并每 10 分钟后台自动刷新；剩余为 0 时正常显示。
 - **0.6.0**：新增 ACP 通道（`transport=acp`）——通过 `doubao acp serve` 的 `mcpServers` 把 DSH 工具集以 stdio MCP server 注入豆包，豆包可真正调用 DSH 工具（`toolWhitelist` 限制范围、`toolBridgeEnabled` 开关）；兼容豆包 `server/discover` 扩展握手；会话续接改用 `session/load`。默认仍为稳定的 `stream-json` 通道，可随时回滚。
 - **0.5.0**：新增账号积分展示——设置页状态条显示积分与「刷新积分」按钮（`POST /plugin/dsh-connect-doubao-cli/credit`）；聊天输入框右侧、模型选择器旁新增积分角标（仅选中豆包 CLI 的模型时显示，每 10 分钟自动拉取）；新增 `lib/credit.js` 与 `scripts/credit.test.mjs`。

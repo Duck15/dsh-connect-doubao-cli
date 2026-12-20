@@ -513,3 +513,208 @@ test('设置页状态栏展示积分并提供「刷新积分」按钮', async ()
   assert.match(textOf(harness.getTree()), /积分 400/)
   harness.unmount()
 })
+
+test('设置页状态栏按直连模式展示模式与直连登录状态', async () => {
+  const harness = createReactHarness()
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      mode: 'direct',
+      cli: { command: 'doubao', installed: false, loggedIn: false, version: '' },
+      direct: { loggedIn: true, source: '直连登录', savedAt: new Date().toISOString(), error: '' },
+      modelCount: 5,
+      credit: { amount: 300, updatedAt: null, refreshing: false, error: '' },
+    }),
+  })
+  const mod = loadClientModule(harness.React, fetchImpl)
+  harness.mount(mod.StatusBar, { modeOverride: 'direct' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const text = textOf(harness.getTree())
+  assert.match(text, /模式：直连/)
+  assert.match(text, /直连登录：已登录（直连登录）/)
+  assert.match(text, /5 个模型/)
+  harness.unmount()
+})
+
+test('直连登录面板：扫码登录、展示二维码并轮询到确认登录', async () => {
+  const harness = createReactHarness()
+  let loggedIn = false
+  let changed = 0
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    calls.push(`${method} ${url}`)
+    if (url.includes('/direct/status')) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          loggedIn,
+          source: loggedIn ? '直连登录' : '',
+          savedAt: loggedIn ? new Date().toISOString() : '',
+          message: loggedIn ? '已通过扫码登录豆包网页账号' : '直连模式尚未登录',
+          error: '',
+          modelCount: 0,
+        }),
+      }
+    }
+    if (url.includes('/direct/login/start')) {
+      return {
+        ok: true,
+        json: async () => ({ ok: true, loginId: 'login_1', qrDataUrl: 'data:image/png;base64,AAAA', expiresAt: '', status: 'waiting_scan', message: '请使用豆包 App（或飞书 App）扫码并确认登录' }),
+      }
+    }
+    if (url.includes('/direct/login/poll')) {
+      loggedIn = true
+      return { ok: true, json: async () => ({ ok: true, loginId: 'login_1', status: 'confirmed', loggedIn: true, message: '登录成功' }) }
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false, error: '未知路由' }) }
+  }
+  const mod = loadClientModule(harness.React, fetchImpl)
+  harness.mount(mod.DirectLoginPanel, { mode: 'direct', onChanged: () => { changed += 1 } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  let text = textOf(harness.getTree())
+  assert.match(text, /直连登录（直连模式）/)
+  assert.match(text, /未登录/)
+  assert.match(text, /扫码登录/)
+
+  const findButton = (label) => {
+    const walk = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return undefined
+      if (Array.isArray(node)) { for (const item of node) { const hit = walk(item); if (hit) return hit } return undefined }
+      if (node.type === 'button' && (node.children ?? []).some(child => child === label)) return node
+      for (const child of node.children ?? []) { const hit = walk(child); if (hit) return hit }
+      return undefined
+    }
+    return walk(harness.getTree())
+  }
+  const loginButton = findButton('扫码登录')
+  assert.ok(loginButton, '应有「扫码登录」按钮')
+  await loginButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  let hasQr = false
+  const walkTree = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(walkTree); return }
+    if (node.type === 'img' && node.props?.src === 'data:image/png;base64,AAAA') hasQr = true
+    ;(node.children ?? []).forEach(walkTree)
+  }
+  walkTree(harness.getTree())
+  assert.equal(hasQr, true, '应展示登录二维码图片')
+  assert.ok(calls.some(line => line.startsWith('POST ') && line.includes('/direct/login/start')))
+
+  // 等待面板按 1500ms 间隔轮询到 confirmed
+  await new Promise(resolve => setTimeout(resolve, 1650))
+  text = textOf(harness.getTree())
+  assert.ok(calls.some(line => line.startsWith('POST ') && line.includes('/direct/login/poll')))
+  assert.match(text, /已登录/)
+  assert.match(text, /登录成功/)
+  assert.equal(changed, 1)
+  harness.unmount()
+})
+
+test('直连登录面板：扫码返回 2046 时展示身份验证，发送并提交短信验证码后完成登录', async () => {
+  const harness = createReactHarness()
+  let loggedIn = false
+  let changed = 0
+  let pollCount = 0
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    calls.push({ method, url, body: init?.body })
+    if (url.includes('/direct/status')) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          loggedIn,
+          source: loggedIn ? '直连登录' : '',
+          savedAt: '',
+          message: loggedIn ? '已通过扫码登录豆包网页账号' : '直连模式尚未登录',
+          error: '',
+          modelCount: 0,
+        }),
+      }
+    }
+    if (url.includes('/direct/login/start')) {
+      return {
+        ok: true,
+        json: async () => ({ ok: true, loginId: 'login_mfa', qrDataUrl: 'data:image/png;base64,AAAA', expiresAt: '', status: 'waiting_scan', message: '请扫码' }),
+      }
+    }
+    if (url.includes('/direct/login/poll')) {
+      pollCount += 1
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          loginId: 'login_mfa',
+          status: 'verification_required',
+          loggedIn: false,
+          errorCode: 2046,
+          message: '为保证账号安全，暂不支持此操作',
+          verification: {
+            mobile: '176******56',
+            smsAvailable: true,
+            ways: [{ way: 'mobile_sms_verify', label: '短信验证码验证' }, { way: 'pwd_verify', label: '密码验证' }],
+          },
+        }),
+      }
+    }
+    if (url.includes('/direct/login/send-code')) {
+      return { ok: true, json: async () => ({ ok: true, loginId: 'login_mfa', status: 'verification_required', codeSent: true, mobile: '176******56', message: '验证码已发送至 176******56' }) }
+    }
+    if (url.includes('/direct/login/verify-code')) {
+      loggedIn = true
+      return { ok: true, json: async () => ({ ok: true, loginId: 'login_mfa', status: 'confirmed', loggedIn: true, message: '登录成功' }) }
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false, error: '未知路由' }) }
+  }
+  const mod = loadClientModule(harness.React, fetchImpl)
+  harness.mount(mod.DirectLoginPanel, { mode: 'direct', onChanged: () => { changed += 1 } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  const findNode = (predicate) => {
+    const walk = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return undefined
+      if (Array.isArray(node)) { for (const item of node) { const hit = walk(item); if (hit) return hit } return undefined }
+      if (predicate(node)) return node
+      for (const child of node.children ?? []) { const hit = walk(child); if (hit) return hit }
+      return undefined
+    }
+    return walk(harness.getTree())
+  }
+  const findButton = (label) => findNode(node => node.type === 'button' && (node.children ?? []).some(child => child === label))
+
+  await findButton('扫码登录').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 1650))
+  let text = textOf(harness.getTree())
+  assert.equal(pollCount, 1)
+  assert.match(text, /账号身份验证/)
+  assert.match(text, /176\*{6}56/)
+
+  await findButton('发送验证码').props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  text = textOf(harness.getTree())
+  assert.match(text, /验证码已发送至 176\*{6}56/)
+  const sendCall = calls.find(call => call.url.includes('/direct/login/send-code'))
+  assert.ok(sendCall)
+  assert.deepEqual(JSON.parse(sendCall.body), { loginId: 'login_mfa' })
+
+  const input = findNode(node => node.type === 'input')
+  assert.ok(input, '应有验证码输入框')
+  input.props.onChange({ target: { value: '123456' } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const submitButton = findButton('提交验证')
+  assert.ok(submitButton, '应有「提交验证」按钮')
+  assert.equal(submitButton.props.disabled, false)
+  await submitButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  text = textOf(harness.getTree())
+  assert.match(text, /登录成功/)
+  const verifyCall = calls.find(call => call.url.includes('/direct/login/verify-code'))
+  assert.deepEqual(JSON.parse(verifyCall.body), { loginId: 'login_mfa', code: '123456' })
+  assert.equal(changed, 1)
+  harness.unmount()
+})
