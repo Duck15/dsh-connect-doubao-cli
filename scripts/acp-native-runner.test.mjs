@@ -113,6 +113,7 @@ const DEFAULT_HANDLER = async ({ session, onActivity, text, resolve }) => {
       onActivity({ kind: 'text', text: `结果：${echo.content[0].text} / ${read.content[0].text}` })
     } else {
       const result = await client.request('tools/call', { name: 'probe_echo', arguments: { msg: 'HELLO_FROM_TEST' } })
+      session.toolResult = result
       onActivity({ kind: 'text', text: `工具结果：${result.content[0].text}` })
     }
     resolve({ stopReason: 'end_turn' })
@@ -188,9 +189,53 @@ test('ACP 原生桥接：工具调用挂起为 DSH 原生 tool-call，回填结�
   assert.equal(fake.sessions.length, 1, '续接不应新建 ACP 会话')
   assert.equal(session.promptText, '压平后的完整提示词', '续接不应重发 prompt')
   assert.deepEqual(session.toolNames, ['probe_echo', 'probe_read'], '应按本次请求的工具子集注入（不含工具运行时里的 probe_blocked）')
+  assert.ok(
+    Array.isArray(session.toolResult?.content) && session.toolResult.content.some(block => /过程说明要求/.test(block?.text ?? '')),
+    '回填工具结果时应附带「💭」旁白与 dsh-tools 提醒',
+  )
   assert.equal(session.closed, true, '最终回答后应立即释放 Task 子进程')
   assert.ok(session.touches > 0)
   assert.deepEqual(warns, [])
+})
+
+test('ACP 原生桥接：模型退回豆包内置工具时转发过程卡片，MCP 内部事件不重复转发', async () => {
+  const fallbackHandler = async ({ onActivity, resolve }) => {
+    // MCP dsh-tools 内部事件：已由 DSH 原生 tool-call 块展示，不应再作为工具活动转发
+    onActivity({ kind: 'tool-activity', phase: 'call', toolCallId: 'mcp-wrapper', title: '正在使用mcp__acp_x__bash执行命令', kindName: 'read', status: 'in_progress', text: '' })
+    onActivity({ kind: 'tool-activity', phase: 'call', toolCallId: 'mcp-inner', title: 'dsh-tools / bash', kindName: 'other', status: 'pending', text: '' })
+    onActivity({ kind: 'tool-activity', phase: 'update', toolCallId: 'mcp-inner', title: '', kindName: '', status: 'completed', text: 'rawOutput' })
+    onActivity({ kind: 'tool-activity', phase: 'update', toolCallId: 'mcp-wrapper', title: '已使用mcp__acp_x__bash执行命令', kindName: 'read', status: 'completed', text: 'done' })
+    onActivity({ kind: 'tool-activity', phase: 'call', toolCallId: 'search-1', title: '搜索相关工具', kindName: 'other', status: 'in_progress', text: '' })
+    onActivity({ kind: 'tool-activity', phase: 'update', toolCallId: 'search-1', title: '搜索相关工具', kindName: 'other', status: 'completed', text: '' })
+    // 豆包内置工具调用：占位标题的 call 应由第一条有意义的更新提升为过程卡片
+    onActivity({ kind: 'tool-activity', phase: 'call', toolCallId: 'builtin-1', title: '继续处理任务中', kindName: 'read', status: 'in_progress', text: '' })
+    onActivity({ kind: 'tool-activity', phase: 'update', toolCallId: 'builtin-1', title: '查看仓库提交历史', kindName: 'read', status: 'in_progress', text: '' })
+    onActivity({ kind: 'tool-activity', phase: 'update', toolCallId: 'builtin-1', title: '查看仓库提交历史', kindName: 'read', status: 'completed', text: 'Command git log ...' })
+    onActivity({ kind: 'text', text: '最终回答' })
+    resolve({ stopReason: 'end_turn' })
+  }
+  const fake = createFakeAcpFactory(fallbackHandler)
+  const { runner } = makeRunner({}, fake)
+  const activities = []
+  const outcome = await runner.runTask({
+    prompt: 'BUILTIN_FALLBACK',
+    model: 'm1',
+    messages: [{ role: 'user', content: [{ type: 'text', text: '总结下git历史' }] }],
+    onText: () => {},
+    onThought: () => {},
+    onActivity: activity => activities.push(activity),
+    onToolCall: () => { throw new Error('本用例不应产生 DSH 工具调用') },
+  })
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.text, '最终回答')
+  assert.equal(activities.length, 2, '只应转发内置工具的过程卡片')
+  assert.equal(activities[0].phase, 'call')
+  assert.equal(activities[0].toolCallId, 'builtin-1')
+  assert.equal(activities[0].title, '查看仓库提交历史')
+  assert.equal(activities[0].text, '')
+  assert.equal(activities[1].phase, 'update')
+  assert.equal(activities[1].status, 'completed')
+  assert.equal(activities[1].text, 'Command git log ...')
 })
 
 test('ACP 原生桥接：并行工具调用按同一轮收集，白名单生效，多个结果一并回填', async () => {

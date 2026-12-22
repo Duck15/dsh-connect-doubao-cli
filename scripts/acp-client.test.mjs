@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { openAcpSession, normalizeSessionUpdate, normalizeStopReason } from '../lib/acp-client.js'
+import { openAcpSession, normalizeSessionUpdate, normalizeStopReason, selectPermissionOutcome } from '../lib/acp-client.js'
 
 const FAKE_SERVER = join(dirname(fileURLToPath(import.meta.url)), 'fake-acp-server.mjs')
 
@@ -34,6 +34,27 @@ test('normalizeStopReason：finish 语义', () => {
   assert.deepEqual(normalizeStopReason({ stopReason: 'end_turn' }), { kind: 'stop' })
   assert.deepEqual(normalizeStopReason({ stopReason: 'cancelled' }), { kind: 'aborted' })
   assert.deepEqual(normalizeStopReason({ stopReason: 'refusal' }), { kind: 'error', message: '模型拒绝了请求' })
+})
+
+test('selectPermissionOutcome：按服务端提供的 options 选 allow_once/reject_once，不写死 allow_always', () => {
+  const params = {
+    options: [
+      { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+      { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
+    ],
+  }
+  assert.deepEqual(selectPermissionOutcome(params, true), { outcome: 'selected', optionId: 'allow_once' })
+  assert.deepEqual(selectPermissionOutcome(params, false), { outcome: 'selected', optionId: 'reject_once' })
+  // 同时提供 allow_once 与 allow_always 时优先单次放行
+  assert.deepEqual(selectPermissionOutcome({
+    options: [
+      { optionId: 'allow_always', kind: 'allow_always' },
+      { optionId: 'allow_once', kind: 'allow_once' },
+    ],
+  }, true), { outcome: 'selected', optionId: 'allow_once' })
+  // 缺少 options 时保持旧默认值
+  assert.deepEqual(selectPermissionOutcome({}, true), { outcome: 'selected', optionId: 'allow_always' })
+  assert.deepEqual(selectPermissionOutcome({}, false), { outcome: 'selected', optionId: 'reject' })
 })
 
 test('openAcpSession：握手 → session/new → prompt，活动按序推送', async () => {
