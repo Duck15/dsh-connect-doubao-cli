@@ -1519,6 +1519,122 @@ test('适配器：直连模式注入 DSH 工具声明并产出原生 tool-call �
   assert.equal(finish.reason.kind, 'tool-calls')
 })
 
+test('适配器：直连模式带工具时走 ACP 原生工具桥接运行器（不再走提示词标签协议）', async () => {
+  const config = normalizeConfig({ mode: 'direct' })
+  const model = { id: 'seed-2-2-preview', name: '豆包 2.2 Turbo', efforts: [], modelItemKey: 'seed-2-2-preview', itemId: '12' }
+  const tools = [
+    { name: 'get_weather', description: '查询天气', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } },
+  ]
+  const calls = []
+  const nativeToolRunner = {
+    async runTask(task) {
+      calls.push(task)
+      if (calls.length === 1) {
+        task.onText?.('先查一下\n')
+        task.onToolCall?.({ id: 'call_native_1', name: 'get_weather', arguments: '{"city":"上海"}' })
+        return { ok: true, text: '', errors: [], code: '', aborted: false, toolCalls: true }
+      }
+      task.onText?.('上海今天晴。')
+      return { ok: true, text: '上海今天晴。', errors: [], code: '', aborted: false, final: true }
+    },
+  }
+  let directRunnerCalls = 0
+  const adapter = createDoubaoCliAdapter({
+    getConfig: () => config,
+    getModels: () => [model],
+    findModel: id => (id === model.id ? model : undefined),
+    ensureModels: async () => {},
+    getStatus: () => ({ mode: 'direct', direct: { message: '' } }),
+    client: { async runTask() { throw new Error('原生模式不应走 CLI') } },
+    directRunner: { async runTask() { directRunnerCalls += 1; throw new Error('原生模式不应走直连提示词标签') } },
+    nativeToolRunner,
+    getDisplayName: () => '豆包 CLI',
+  })
+  const userMessages = [{ role: 'user', content: [{ type: 'text', text: '上海天气' }] }]
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    model: model.id,
+    tools,
+    messages: userMessages,
+    signal: new AbortController().signal,
+  })) {
+    chunks.push(chunk)
+  }
+  assert.equal(directRunnerCalls, 0)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].prompt, /MCP 服务器 dsh-tools/)
+  assert.doesNotMatch(calls[0].prompt, /DSH 工具调用协议/)
+  assert.equal(calls[0].messages, userMessages)
+  assert.deepEqual(calls[0].tools, [{ name: 'get_weather', description: '查询天气', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }])
+  const toolBlock = chunks.find(chunk => chunk.type === 'block-end' && chunk.block?.type === 'tool-call')
+  assert.equal(toolBlock.block.id, 'call_native_1')
+  assert.equal(toolBlock.block.name, 'get_weather')
+  assert.equal(toolBlock.block.arguments, '{"city":"上海"}')
+  assert.equal(chunks.find(chunk => chunk.type === 'finish').reason.kind, 'tool-calls')
+
+  // 第二轮：工具结果历史原样交给运行器续接（压平 prompt 只用于新会话）。
+  const messages2 = [
+    ...userMessages,
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'call_native_1', name: 'get_weather', arguments: '{"city":"上海"}' }] },
+    { role: 'tool', toolCallId: 'call_native_1', content: [{ type: 'text', text: '晴 25℃' }] },
+  ]
+  const chunks2 = []
+  for await (const chunk of adapter.stream({
+    model: model.id,
+    tools,
+    messages: messages2,
+    signal: new AbortController().signal,
+  })) {
+    chunks2.push(chunk)
+  }
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].messages, messages2)
+  assert.equal(chunks2.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join(''), '上海今天晴。')
+  assert.equal(chunks2.find(chunk => chunk.type === 'finish').reason.kind, 'stop')
+})
+
+test('适配器：直连模式关闭 toolBridgeEnabled 时退回提示词标签协议', async () => {
+  const config = normalizeConfig({ mode: 'direct', toolBridgeEnabled: false })
+  const model = { id: 'm1', name: 'M1', efforts: [] }
+  const tools = [{ name: 'get_weather', description: '查询天气', parameters: { type: 'object', properties: {} } }]
+  let nativeCalls = 0
+  let directCalled
+  const adapter = createDoubaoCliAdapter({
+    getConfig: () => config,
+    getModels: () => [model],
+    findModel: id => (id === model.id ? model : undefined),
+    ensureModels: async () => {},
+    getStatus: () => ({ mode: 'direct', direct: { message: '' } }),
+    client: { async runTask() { throw new Error('不应走 CLI') } },
+    directRunner: {
+      async runTask(task) {
+        directCalled = task
+        return { ok: true, text: '普通回答', errors: [], code: '', aborted: false }
+      },
+    },
+    nativeToolRunner: {
+      async runTask() {
+        nativeCalls += 1
+        return { ok: true, text: '', errors: [], code: '', aborted: false }
+      },
+    },
+    getDisplayName: () => '豆包 CLI',
+  })
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    model: model.id,
+    tools,
+    messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+    signal: new AbortController().signal,
+  })) {
+    chunks.push(chunk)
+  }
+  assert.equal(nativeCalls, 0)
+  assert.ok(directCalled !== undefined)
+  assert.match(directCalled.prompt, /DSH 工具调用协议/)
+  assert.equal(chunks.find(chunk => chunk.type === 'finish').reason.kind, 'stop')
+})
+
 test('适配器：工具结果历史压平带工具名与失败标记', () => {
   const prompt = flattenMessages([
     { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read', arguments: '{"file_path":"a.txt"}' }] },

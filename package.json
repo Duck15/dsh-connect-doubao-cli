@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-doubao-cli",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "private": true,
   "description": "把本机豆包 CLI（doubao）接入 DeepSeek Harness：复用 CLI 登录态与账号额度，把豆包 CLI 里的模型注册成 DSH 的 LLM 供应商。",
   "author": "pdkst.zhang",
@@ -43,7 +43,7 @@
     }
   },
   "scripts": {
-    "test": "node --test scripts/doubao-cli.test.mjs scripts/client.test.mjs scripts/checkin.test.mjs scripts/credit.test.mjs scripts/direct.test.mjs scripts/acp-client.test.mjs scripts/tool-bridge.test.mjs scripts/dsh-tool-runtime.test.mjs scripts/acp-runner.test.mjs"
+    "test": "node --test scripts/doubao-cli.test.mjs scripts/client.test.mjs scripts/checkin.test.mjs scripts/credit.test.mjs scripts/direct.test.mjs scripts/acp-client.test.mjs scripts/tool-bridge.test.mjs scripts/dsh-tool-runtime.test.mjs scripts/acp-runner.test.mjs scripts/acp-native-runner.test.mjs scripts/mcp-stdio-server.test.mjs"
   },
   "keywords": [
     "dsh",

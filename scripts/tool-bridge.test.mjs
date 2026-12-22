@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterTools, handleBridgeRequest, normalizeExecutionResult, createToolBridge } from '../lib/tool-bridge.js'
+import { filterTools, handleBridgeRequest, normalizeExecutionResult, createToolBridge, buildMcpServerEnv } from '../lib/tool-bridge.js'
 
 const SCHEMAS = [
   { name: 'bash', description: '执行命令', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
@@ -65,6 +65,25 @@ test('normalizeExecutionResult：文本/结构化块归一化', () => {
     { content: [{ type: 'text', text: 'A' }, { type: 'text', text: '{"foo":"bar"}' }], isError: false },
   )
   assert.deepEqual(normalizeExecutionResult({ text: 'fallback', isError: true }), { content: [{ type: 'text', text: 'fallback' }], isError: true })
+})
+
+test('buildMcpServerEnv：透传宿主环境并注入桥接变量（helper 会清空子进程宿主环境）', () => {
+  process.env.DSH_TEST_ENV_PROBE = 'abc'
+  try {
+    const env = buildMcpServerEnv('\\\\.\\pipe\\dsh-test', { EXTRA_VAR: '7' })
+    assert.ok(Array.isArray(env))
+    assert.ok(env.every(entry => typeof entry.name === 'string' && typeof entry.value === 'string' && entry.name !== ''))
+    const map = Object.fromEntries(env.map(entry => [entry.name, entry.value]))
+    assert.equal(map.DSH_TOOL_BRIDGE_SOCKET, '\\\\.\\pipe\\dsh-test')
+    assert.equal(map.ELECTRON_RUN_AS_NODE, '1')
+    assert.equal(map.DSH_TEST_ENV_PROBE, 'abc')
+    assert.equal(map.EXTRA_VAR, '7')
+    const upperKeys = Object.keys(map).map(key => key.toUpperCase())
+    assert.ok(upperKeys.includes('PATH'), '必须透传 PATH，否则子进程 Node 起不来')
+    assert.ok(!Object.keys(map).some(key => key.startsWith('=')), 'Windows CMD 隐藏变量不能透传')
+  } finally {
+    delete process.env.DSH_TEST_ENV_PROBE
+  }
 })
 
 test('createToolBridge：socket 端到端 tools/list 与 tools/call', async () => {

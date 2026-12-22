@@ -23,7 +23,7 @@ child.stdout.on('data',chunk=>{
     let msg; try{msg=JSON.parse(line)}catch{continue}
     if(msg.id===1){
       console.log('INIT:', msg.result?.agentInfo?.name, msg.result?.agentCapabilities?.mcpCapabilities ? 'mcpCapabilities=YES':'mcpCapabilities=NO')
-      const mcpServers=[{name:'dsh-probe',command:NODE,args:[MCP_SERVER],env:[]}]
+      const mcpServers=[{name:'dsh-probe',command:NODE,args:[MCP_SERVER],env:[...Object.entries(process.env).filter(([k,v])=>v!==undefined&&!(process.platform==='win32'&&k.startsWith('='))).map(([name,value])=>({name,value:String(value)})),{name:'ELECTRON_RUN_AS_NODE',value:'1'}]}]
       setTimeout(()=>send({jsonrpc:'2.0',id:2,method:'session/new',params:{cwd:CWD,mcpServers}}),300)
     } else if(msg.id===2){
       console.log('SESSION/NEW:', msg.error ? ('ERROR '+JSON.stringify(msg.error).slice(0,500)) : ('OK sid='+msg.result?.sessionId))
