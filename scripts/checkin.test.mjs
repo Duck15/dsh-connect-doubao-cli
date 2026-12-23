@@ -174,6 +174,39 @@ test('签到状态落盘：成功后当天定时任务跳过；无 Cookie 时记
   }
 })
 
+test('没有手动 Cookie 与浏览器 Cookie 时复用直连登录态', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doubao-checkin-direct-'))
+  const statePath = join(dir, 'checkin-state.json')
+  const now = () => new Date('2026-12-17T00:30:00Z')
+  const config = { checkinEnabled: true, checkinHour: 8, checkinMinute: 10, checkinCookie: '' }
+  try {
+    let receivedCookie = ''
+    let directCalls = 0
+    const manager = createCheckin({
+      getConfig: () => config,
+      statePath,
+      now,
+      discoverCookie: async () => undefined,
+      resolveDirectCookie: async () => { directCalls += 1; return 'sessionid=direct; foo=1' },
+      checkinImpl: async (cookie) => { receivedCookie = cookie; return { state: 'signed', credit: 100 } },
+    })
+    const state = await manager.runNow('manual')
+    assert.equal(state.ok, true)
+    assert.equal(state.cookieSource, '直连登录态')
+    assert.equal(receivedCookie, 'sessionid=direct; foo=1')
+    assert.equal(directCalls, 1)
+    // 成功后缓存，不再重复解析直连登录态
+    await manager.runNow('manual')
+    assert.equal(directCalls, 1)
+    // 登录态变化后可清空缓存重新读取
+    manager.invalidateCookie()
+    await manager.runNow('manual')
+    assert.equal(directCalls, 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('调度：北京时间已过签到时刻则启动后尽快补签；未到则排到当天时刻', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'doubao-checkin-schedule-'))
   const statePath = join(dir, 'checkin-state.json')

@@ -84,7 +84,7 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 | 自动签到 | `checkinEnabled` | `true` | 每日自动签到领取豆包「天天领额度」活动的签到额度 |
 | 自动签到 | `checkinHour` | `8` | 每日签到时刻（北京时间，小时 0–23） |
 | 自动签到 | `checkinMinute` | `10` | 每日签到时刻（分钟 0–59） |
-| 自动签到 | `checkinCookie` | `''` | 手动指定的 doubao.com 登录 Cookie（含 `sessionid=...`）；留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态；直连模式优先复用本机豆包 CLI 登录态，此 Cookie 作为扫码登录前的回退来源 |
+| 自动签到 | `checkinCookie` | `''` | 手动指定的 doubao.com 登录 Cookie（含 `sessionid=...`）；留空时先复用直连登录态（本机豆包 CLI 登录态 / 直连扫码落盘的 `direct-auth.json`），再自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态；直连模式优先复用本机豆包 CLI 登录态，此 Cookie 作为扫码登录前的回退来源 |
 
 > 设置页的「模型目录 → 模型列表」会列出豆包 CLI 返回的全部模型并带勾选框：取消勾选即隐藏该模型（写入 `hiddenModelIds`），「刷新模型目录」可拉取 CLI 最新列表。`extraArgs` 会显示为空格/换行分隔的文本，自动保存时转回字符串数组。
 
@@ -133,7 +133,7 @@ npm test
 ## 自动签到（天天领额度）
 
 - **怎么做**：活动页接口（`/alice/ug/campaign/landing/checkin`）要求页面运行时生成的 `msToken` / `a_bogus` 签名，直连接口会返回 710010702。因此插件会用本机 Chrome / Edge / Chromium 启动一个**全新的无头临时配置**（`--remote-debugging-pipe`，不占端口、不读你日常浏览器配置），注入登录 Cookie 打开官方活动页，由官方页面自己发起查询/签到请求；今天没签就点击「立即签到」。整个过程约 5 秒，结束后自动关闭浏览器并清理临时目录。
-- **Cookie 来源**：优先用配置的 `checkinCookie`；留空时自动从本机「豆包工作」桌面端（`~/Library/Application Support/DoubaoWork`）或 Chrome / Edge / Brave 的 Cookie 库读取 `sessionid`（macOS 通过钥匙串 `DoubaoWork Browser Safe Storage` 解密，首次可能弹钥匙串授权；Windows 走 DPAPI）。
+- **Cookie 来源**：优先用配置的 `checkinCookie`；留空时先复用直连登录态（本机豆包 CLI 登录态 / 直连扫码落盘的 `direct-auth.json`，Linux 上扫码登录后签到与积分也能直接用），仍没有时再自动从本机「豆包工作」桌面端（`~/Library/Application Support/DoubaoWork`）或 Chrome / Edge / Brave 的 Cookie 库读取 `sessionid`（macOS 通过钥匙串 `DoubaoWork Browser Safe Storage` 解密，首次可能弹钥匙串授权；Windows 走 DPAPI）。
 - **调度**：按北京时间切日，状态写入 `$DSH_HOME/connect-doubao-cli/checkin-state.json`（0600）。当天成功后当天不再重复请求；失败 30 分钟后自动重试；手动「立即签到」以服务端幂等兜底。
 - **依赖**：本机需安装 Chrome / Edge / Chromium；也可用环境变量 `DSH_DOUBAO_CHROME` 指定浏览器可执行文件路径。
 - **已知限制**：活动是豆包个人账号的 PC 端活动，工作版 / 飞书企业账号可能没有签到任务；若活动页返回业务错误（如 710010702），会在状态里记录并稍后重试。
@@ -142,7 +142,7 @@ npm test
 
 - **展示位置**：设置页状态条（「积分 N（更新时间）」+「刷新积分」按钮），以及聊天页输入框右侧的积分角标（仅在当前会话选中「豆包 CLI」或其 vision 路由的模型时渲染）。
 - **数据来源**：用登录 Cookie 直调豆包订阅概览接口 `POST /alice/commerce/sale/subscription/overview/`（body `{"product_line":"membership"}`），取 `data.quota_balance_overview.total_remaining_amount` 作为账号剩余可用积分（与网页版余额一致，例如 143）。该接口只要求登录 Cookie，不需要 `msToken` / `a_bogus` 签名，也不依赖无头浏览器；当日签到结果里的 `totalAmount` 是累计获得额度，不再用作积分显示。
-- **Cookie 来源**：与自动签到一致——优先用配置的 `checkinCookie`，留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态。
+- **Cookie 来源**：与自动签到一致——优先用配置的 `checkinCookie`，留空时先复用直连登录态，再自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态。
 - **缓存与刷新**：本地积分缓存 `credit-state.json`（TTL 10 分钟）；插件启动约 8 秒后自动刷新一次，之后每 10 分钟后台刷新；聊天页角标挂载时读取状态接口，并每 10 分钟重新拉取。点「刷新积分」会忽略缓存有效期，并发调用复用同一个进行中的读取任务。剩余积分为 0 时正常显示 `积分 0`；读取失败时保留旧值并记录错误，从未成功读取过则角标不显示。
 - **落盘**：`$DSH_HOME/connect-doubao-cli/credit-state.json`（权限 0600），与签到状态同目录。
 

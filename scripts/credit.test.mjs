@@ -192,3 +192,16 @@ test('fetchDoubaoCredit 在 HTTP 失败时抛出错误', async () => {
   const fetchImpl = async () => ({ ok: false, status: 502, json: async () => ({}) })
   await assert.rejects(fetchDoubaoCredit({ cookie: 'sessionid=abc', fetchImpl }), /HTTP 502/)
 })
+test('手动 Cookie 为空时复用直连登录态', async () => {
+  const dir = tempDir()
+  let seenCookie = ''
+  const credit = createCredit(baseDeps(dir, {
+    getConfig: () => ({ checkinCookie: '' }),
+    discoverCookie: async () => undefined,
+    resolveDirectCookie: async () => 'sessionid=direct-login; foo=1',
+    overviewImpl: async ({ cookie }) => { seenCookie = cookie; return 88 },
+  }))
+  const snap = await credit.refresh()
+  assert.equal(snap.amount, 88)
+  assert.equal(seenCookie, 'sessionid=direct-login; foo=1')
+})
