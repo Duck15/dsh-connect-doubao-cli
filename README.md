@@ -72,6 +72,7 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 | 调用参数 | `effort` | `''` | 默认推理强度：`low` / `medium` / `high` / `xhigh` / `max`；留空跟随所选模型自己的默认档位，仅当 DSH 未显式指定且模型支持时生效 |
 | 调用参数 | `includeSystemPrompt` | `true` | 是否把 DSH 系统提示词一起发给豆包 CLI；关闭可明显缩短提示词，但模型看不到 DSH 的环境与指令说明 |
 | 调用参数 | `thinkingNarration` | `true` | 是否引导豆包在每次回答或调用工具前先写一段以「💭」开头的思考文字，并放进独立的思考块显示；豆包 CLI 与 ACP Task 会话都不透出隐藏思维链，关闭后模型静默输出（仅直连无工具模式透出模型真实思考块，不追加旁白引导） |
+| 调用参数 | `thinkingTitlePassthrough` | `false` | 透传思考标题块：开启后把豆包返回的思考标题直接填进 DSH 思考块，每个标题独立成块（直连模式解析 `thinking_block.streaming_title` / `finish_title`；ACP 通道读取 `agent_thought_chunk._meta.title`，需 CLI 侧透出标题）；开启后不再追加「💭」旁白引导 |
 | 调用参数 | `maxPromptChars` | `260000` | 压平提示词上限（字符），超出时保留最新对话并截断较早历史 |
 | 调用参数 | `extraArgs` | `[]` | 追加给 CLI 的额外参数（高级用法，每个数组元素是一个独立参数） |
 | 工具调用（ACP） | `transport` | `stream-json` | 仅代理模式：与豆包 CLI 的通信通道。`stream-json` = CLI 内部执行工具、DSH 工具不可调用（默认，稳定）；`acp` = 通过 ACP 把 DSH 工具注入豆包，豆包可真正调用 DSH 工具，工具过程以思考块展示 |
@@ -164,6 +165,7 @@ npm test
   - `transport=acp`（灰度）：通过 `doubao acp serve` 的 ACP v1 通道，把 DSH 工具集以内置 stdio MCP server 注入豆包（`session/new` 的 `mcpServers`），**豆包可真正调用 DSH 的工具**（`bash`/`read`/`skill` 等，受 `toolWhitelist` 限制）。工具经 DSH 工具运行时执行并审批，结果回写豆包继续推理。工具过程仍以 reasoning 过程块展示（不产生需 DSH 引擎二次执行的 `tool-call` 块）。每轮都新建 ACP 会话（`session/new`），不续接 CLI 侧历史。
 - **通道选择**：默认 `stream-json`；直连模式带工具会走原生 ACP 工具桥接（`acp-native-runner`），代理模式 ACP 通道建议灰度验证后再切换。切换/回滚只需改 `transport` / `toolBridgeEnabled` 配置，即时生效。
 - **文字思考的展示**：工具调用/结果与思考文字都放在 reasoning 思考块（DSH 折叠区，不混入正文），每段思考独立成块；最终回答是独立的普通文本块。豆包 CLI 与 ACP Task 会话通常不透出隐藏思维链（ACP 实测不发送 `agent_thought_chunk`），`thinkingNarration: true`（默认）引导模型每次回答或调用工具前先写一段以「💭」开头的文字，adapter 在收到第一个字符时即判定类型（💭 → 思考块，空行后 → 正文），边到边实时输出、不再事后改判；关闭后模型静默输出、看不到文字思考。直连无工具模式透出真实思考块，不使用旁白引导。
+- **透传思考标题块（`thinkingTitlePassthrough`）**：默认关闭。开启后不再用「💭」旁白，而是把豆包传回的思考标题直接填进 DSH 思考块，一个标题一个独立块：直连模式从 SSE 的 `block_type=10040` 读取 `content.thinking_block.streaming_title` / `finish_title`（标题变化才回调一次）；ACP 通道（代理 `transport=acp` 或直连原生工具桥接）读取 `agent_thought_chunk` 的 `_meta.title`（需补丁版 CLI 透出标题，否则 ACP 不发送思考事件）。`stream-json` 通道没有标题字段，开启本项时不追加旁白但也看不到标题。
 - **额度**：调用走 `doubao` CLI 的登录账号，消耗豆包账号额度，与 DSH 内置 DeepSeek 账号计费无关。设置页与输入框角标展示的是豆包账号剩余可用积分（订阅概览接口 `total_remaining_amount`，只读，与网页版「余额」一致）；读取失败或没有数据时角标不显示。
 - **延迟**：每次调用都会启动一次 CLI 进程，冷启动通常需要数十秒，属 CLI 本身的启动开销。
 - **token 统计**：CLI 不上报 usage，DSH 里显示的 token 数由 `lib/adapter.js` 按字符数本地估算（CJK 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），仅用于上下文进度参考。

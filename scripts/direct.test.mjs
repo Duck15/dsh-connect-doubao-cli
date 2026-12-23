@@ -15,6 +15,7 @@ import { buildCliSessionEntropy, loadCliSession, parseCliAuthStatus, parseCliSes
 import {
   buildCompletionPayload,
   createDirectClient,
+  createStreamParser,
   effortFromNumber,
   effortToNumber,
   formatDirectError,
@@ -322,6 +323,29 @@ test('buildCompletionPayload：Work 模式模型（agentMode=1）强制使用 Ch
   assert.equal(payload.option.aggregate_params.agent_mode, '2')
   assert.equal(payload.option.aggregate_params.mode_id, '3', '仍保留 Work 模式的 mode_id 以获取对应模型能力')
   assert.equal(payload.option.aggregate_params.model_item_key, 'person-deepseek-v4-1-flash-261017')
+})
+
+test('createStreamParser：thinking_block 标题变化时回调 onThoughtTitle', () => {
+  const titles = []
+  const thoughts = []
+  const texts = []
+  const parser = createStreamParser({
+    onText: delta => texts.push(delta),
+    onThought: delta => thoughts.push(delta),
+    onThoughtTitle: title => titles.push(title),
+  })
+  const block = (type, content) => `data: ${JSON.stringify({
+    patch_op: [{ patch_value: { content_block: [{ block_type: type, content }] } }],
+  })}\n\n`
+  parser.handleBlock(block(10040, { thinking_block: { streaming_title: '正在思考' } }))
+  parser.handleBlock(block(10000, { text_block: { text: '分析一下' } }))
+  parser.handleBlock(block(10040, { thinking_block: { finish_title: '明确用户需求' } }))
+  parser.handleBlock(block(10000, { text_block: { text: '答案是 42' } }))
+  assert.deepEqual(titles, ['正在思考', '明确用户需求'])
+  assert.deepEqual(thoughts, ['分析一下'])
+  assert.deepEqual(texts, ['答案是 42'])
+  const result = parser.finish()
+  assert.equal(result.thinkingCount, 2)
 })
 
 test('parseSseBlock：解析 event 与多行 data', () => {
@@ -1325,6 +1349,60 @@ test('适配器：直连模式走 directRunner，思考与正文分块且不追�
   assert.equal(text, '你好！')
   const finish = chunks.find(chunk => chunk.type === 'finish')
   assert.equal(finish.reason.kind, 'stop')
+})
+
+test('适配器：thinkingTitlePassthrough 时每个思考标题独立成块且不追加旁白引导', async () => {
+  const config = normalizeConfig({ mode: 'direct', thinkingNarration: true, thinkingTitlePassthrough: true })
+  const model = {
+    id: 'seed-2-2-preview',
+    name: '豆包 2.2 Turbo',
+    efforts: ['low', 'high'],
+    defaultEffort: 'high',
+    modelItemKey: 'seed-2-2-preview',
+    itemId: '12',
+  }
+  let called
+  const directRunner = {
+    async runTask(task) {
+      called = task
+      task.onThoughtTitle?.('正在思考')
+      task.onThoughtTitle?.('明确用户需求')
+      task.onText?.('好的')
+      return { ok: true, text: '好的', errors: [], code: '', aborted: false }
+    },
+  }
+  const cliRunner = { async runTask() { throw new Error('直连模式不应走 CLI') } }
+  const adapter = createDoubaoCliAdapter({
+    getConfig: () => config,
+    getModels: () => [model],
+    findModel: id => (id === model.id ? model : undefined),
+    ensureModels: async () => {},
+    getStatus: () => ({ mode: 'direct', direct: { message: '' } }),
+    client: cliRunner,
+    acpRunner: cliRunner,
+    directRunner,
+    getDisplayName: () => '豆包 CLI',
+  })
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    model: model.id,
+    messages: [{ role: 'user', content: [{ type: 'text', text: '打个招呼' }] }],
+    reasoningEffort: 'high',
+    signal: new AbortController().signal,
+  })) {
+    chunks.push(chunk)
+  }
+  assert.equal(called.prompt.includes('💭'), false, '开启透传标题后不再追加旁白引导')
+  const reasoningIndexes = chunks
+    .filter(chunk => chunk.type === 'reasoning-delta')
+    .map(chunk => `${chunk.index}:${chunk.text}`)
+  assert.deepEqual(reasoningIndexes, ['0:正在思考', '1:明确用户需求'])
+  const starts = chunks.filter(chunk => chunk.type === 'block-start' && chunk.blockType === 'reasoning')
+  const ends = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block?.type === 'reasoning')
+  assert.equal(starts.length, 2)
+  assert.equal(ends.length, 2)
+  const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+  assert.equal(text, '好的')
 })
 
 test('直连工具协议：解析标签 JSON、流式截取与非法内容回退', () => {

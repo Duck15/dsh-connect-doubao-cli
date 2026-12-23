@@ -15,6 +15,11 @@ test('normalizeSessionUpdate：文本/推理/工具活动归一化', () => {
     normalizeSessionUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '思考中' } }),
     [{ kind: 'thought', text: '思考中' }],
   )
+  // 带 _meta.title 的思考块：透传标题（补丁版 CLI 会同时把标题写进 content.text 和 _meta.title）
+  assert.deepEqual(
+    normalizeSessionUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在思考\n\n' }, _meta: { title: '正在思考' } }),
+    [{ kind: 'thought', text: '正在思考\n\n', title: '正在思考' }],
+  )
   const tool = normalizeSessionUpdate({
     sessionUpdate: 'tool_call',
     toolCallId: 'tc-1',
