@@ -97,6 +97,7 @@ function createFakeAcpFactory(handler) {
 const DEFAULT_HANDLER = async ({ session, onActivity, text, resolve }) => {
   if (text.includes('FINAL_ONLY')) {
     onActivity({ kind: 'text', text: '最终回答：OK' })
+    if (text.includes('USAGE')) onActivity({ kind: 'usage', used: 13050, size: 300000 })
     resolve({ stopReason: 'end_turn' })
     return
   }
@@ -389,4 +390,19 @@ test('ACP 原生桥接：dispose 关闭所有存活会话', async () => {
   runner.dispose()
   assert.equal(fake.sessions[0].closed, true)
   runner.dispose() // 幂等
+})
+
+test('ACP 原生桥接：usage_update 收进 outcome.usage，不当作过程活动转发', async () => {
+  const { runner } = makeRunner()
+  const activities = []
+  const result = await runner.runTask({
+    prompt: 'FINAL_ONLY USAGE',
+    messages: [{ role: 'user', content: [{ type: 'text', text: '查用量' }] }],
+    onText: () => {},
+    onActivity: activity => activities.push(activity),
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.usage, { used: 13050, size: 300000 })
+  assert.equal(activities.some(activity => activity.kind === 'usage'), false)
+  runner.dispose()
 })

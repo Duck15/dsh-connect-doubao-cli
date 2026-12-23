@@ -22,6 +22,26 @@ test('createAcpRunner：无工具运行时也能跑通（不注入 mcpServers，
   assert.equal(texts.join(''), '你好')
   assert.equal(thoughts.join(''), '先想想')
   assert.equal(result.text, '你好')
+  assert.equal(result.usage, undefined)
+})
+
+test('createAcpRunner：usage_update 收进 outcome.usage，不当作过程活动转发', async () => {
+  process.env.FAKE_ACP_USAGE = '1'
+  try {
+    const config = normalizeConfig({ transport: 'acp', toolBridgeEnabled: false, cliPath: FAKE_SERVER, concurrency: 1 })
+    const runner = createAcpRunner({ getConfig: () => config, log: { warn: () => {} } })
+    const activities = []
+    const result = await runner.runTask({
+      prompt: 'hello',
+      onText: () => {},
+      onActivity: a => activities.push(a),
+    })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.usage, { used: 13050, size: 300000 })
+    assert.equal(activities.some(a => a.kind === 'usage'), false)
+  } finally {
+    delete process.env.FAKE_ACP_USAGE
+  }
 })
 
 test('createAcpRunner：启用工具桥接时注入 mcpServers 并收集工具', async () => {

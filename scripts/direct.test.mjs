@@ -1882,3 +1882,52 @@ test('路由：直连状态、扫码轮询、退出与测试直连接口', async
   assert.equal(res.json().text, 'OK')
   assert.deepEqual(calls, ['seed-2-2-preview'])
 })
+test('适配器：runner 返回真实 usage 时，totalTokens 用上下文 used，缺失时退回字符估算', async () => {
+  const config = normalizeConfig({ mode: 'direct', thinkingNarration: false })
+  const model = {
+    id: 'seed-2-2-preview',
+    name: '豆包 2.2 Turbo',
+    efforts: ['low', 'high'],
+    defaultEffort: 'high',
+    modelItemKey: 'seed-2-2-preview',
+    itemId: '12',
+  }
+  const makeAdapter = directRunner => createDoubaoCliAdapter({
+    getConfig: () => config,
+    getModels: () => [model],
+    findModel: id => (id === model.id ? model : undefined),
+    ensureModels: async () => {},
+    getStatus: () => ({ mode: 'direct', direct: { message: '' } }),
+    client: { async runTask() { throw new Error('不应走 CLI') } },
+    directRunner,
+    getDisplayName: () => '豆包 CLI',
+  })
+  const collectUsage = async (directRunner) => {
+    const chunks = []
+    for await (const chunk of makeAdapter(directRunner).stream({
+      model: model.id,
+      messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+      reasoningEffort: 'high',
+      signal: new AbortController().signal,
+    })) chunks.push(chunk)
+    return chunks.find(chunk => chunk.type === 'usage').usage
+  }
+  const withUsage = await collectUsage({
+    async runTask(task) {
+      task.onText?.('你好')
+      return { ok: true, text: '你好', errors: [], code: '', aborted: false, usage: { used: 13050, size: 300000 } }
+    },
+  })
+  assert.equal(withUsage.totalTokens, 13050)
+  assert.equal(withUsage.inputTokens + withUsage.outputTokens, 13050)
+  assert.ok(withUsage.outputTokens > 0)
+
+  const fallback = await collectUsage({
+    async runTask(task) {
+      task.onText?.('你好')
+      return { ok: true, text: '你好', errors: [], code: '', aborted: false }
+    },
+  })
+  assert.ok(fallback.totalTokens > 0 && fallback.totalTokens < 13050)
+  assert.equal(fallback.inputTokens + fallback.outputTokens, fallback.totalTokens)
+})

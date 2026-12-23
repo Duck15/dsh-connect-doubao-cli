@@ -166,7 +166,7 @@ npm test
 - **文字思考的展示**：工具调用/结果与思考文字都放在 reasoning 思考块（DSH 折叠区，不混入正文），每段思考独立成块；最终回答是独立的普通文本块。豆包 CLI 与 ACP Task 会话通常不透出隐藏思维链（ACP 实测不发送 `agent_thought_chunk`），`thinkingNarration: true`（默认）引导模型每次回答或调用工具前先写一段以「💭」开头的文字，adapter 在收到第一个字符时即判定类型（💭 → 思考块，空行后 → 正文），边到边实时输出、不再事后改判；关闭后模型静默输出、看不到文字思考。直连无工具模式透出真实思考块，不使用旁白引导。
 - **额度**：调用走 `doubao` CLI 的登录账号，消耗豆包账号额度，与 DSH 内置 DeepSeek 账号计费无关。设置页与输入框角标展示的是豆包账号剩余可用积分（订阅概览接口 `total_remaining_amount`，只读，与网页版「余额」一致）；读取失败或没有数据时角标不显示。
 - **延迟**：每次调用都会启动一次 CLI 进程，冷启动通常需要数十秒，属 CLI 本身的启动开销。
-- **token 统计**：CLI 不上报 usage，DSH 里显示的 token 数由 `lib/adapter.js` 按字符数本地估算（CJK 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），仅用于上下文进度参考。
+- **token 统计**：原版 CLI 不上报 usage，DSH 里显示的 token 数默认由 `lib/adapter.js` 按字符数本地估算（CJK 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），仅用于上下文进度参考。若 ACP 服务端发送 `usage_update`（补丁版 CLI 或兼容服务端；原版 CLI 不会发），插件会用其中的真实上下文 `used` 作为 `totalTokens`（`outputTokens` 保留本轮估算、其余归入 `inputTokens`），收不到时自动退回估算。
 - **无状态调用**：代理模式每轮都发送完整压平历史（受 `maxPromptChars` 截断），不保存任何 CLI 会话绑定；直连模式普通对话同样每轮无状态调用，带 DSH 工具时仅在「一轮请求内的多次工具往返」之间复用同一条 ACP Task 会话，最终回答后即释放。
 
 ## 目录结构

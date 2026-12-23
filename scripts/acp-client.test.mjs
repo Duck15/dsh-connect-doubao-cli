@@ -30,6 +30,17 @@ test('normalizeSessionUpdate：文本/推理/工具活动归一化', () => {
   assert.deepEqual(normalizeSessionUpdate({ sessionUpdate: 'available_commands_update' }), [])
 })
 
+test('normalizeSessionUpdate：usage_update 归一化为上下文用量，非法数值忽略', () => {
+  assert.deepEqual(
+    normalizeSessionUpdate({ sessionUpdate: 'usage_update', used: 13050, size: 300000 }),
+    [{ kind: 'usage', used: 13050, size: 300000 }],
+  )
+  assert.deepEqual(normalizeSessionUpdate({ sessionUpdate: 'usage_update', used: 0, size: 256000 }), [{ kind: 'usage', used: 0, size: 256000 }])
+  assert.deepEqual(normalizeSessionUpdate({ sessionUpdate: 'usage_update', used: -1, size: 300000 }), [])
+  assert.deepEqual(normalizeSessionUpdate({ sessionUpdate: 'usage_update', used: 10, size: 0 }), [])
+  assert.deepEqual(normalizeSessionUpdate({ sessionUpdate: 'usage_update' }), [])
+})
+
 test('normalizeStopReason：finish 语义', () => {
   assert.deepEqual(normalizeStopReason({ stopReason: 'end_turn' }), { kind: 'stop' })
   assert.deepEqual(normalizeStopReason({ stopReason: 'cancelled' }), { kind: 'aborted' })

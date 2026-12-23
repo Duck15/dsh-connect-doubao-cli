@@ -43,6 +43,9 @@ process.stdin.on('data', (c) => {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先想想' } } } })
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '你好' } } } })
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'x', status: 'in_progress', content: [] } } })
+      if (process.env.FAKE_ACP_USAGE === '1') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'usage_update', used: 13050, size: 300000 } } })
+      }
       send({ jsonrpc: '2.0', method: 'session/request_permission', id: 9001, params: {} })
       send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } })
     } else if (m.method === 'session/request_permission') {
