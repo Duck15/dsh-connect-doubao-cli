@@ -625,7 +625,7 @@ test('停用 enableProvider 时不注册适配器', async () => {
 test('Config schema 暴露 volatile 字段、默认值与中文说明', () => {
   const fields = Config.dict
   assert.ok(fields !== undefined)
-  for (const key of ['enableProvider', 'cliPath', 'workspace', 'permissionMode', 'timeoutSeconds', 'concurrency', 'effort', 'hiddenModelIds', 'maxPromptChars', 'includeSystemPrompt', 'thinkingNarration', 'extraArgs', 'checkinEnabled', 'checkinHour', 'checkinMinute', 'checkinCookie']) {
+  for (const key of ['enableProvider', 'cliPath', 'workspace', 'permissionMode', 'timeoutSeconds', 'concurrency', 'effort', 'hiddenModelIds', 'maxPromptChars', 'includeSystemPrompt', 'thinkingNarration', 'extraArgs', 'checkinEnabled', 'creditEnabled', 'checkinHour', 'checkinMinute', 'checkinCookie']) {
     assert.equal(fields[key]?.meta?.volatile, true, `${key} 必须是 volatile 字段`)
     assert.equal(typeof fields[key]?.meta?.description, 'string', `${key} 必须有说明文字`)
     assert.ok(fields[key].meta.description.length > 0)
@@ -642,7 +642,8 @@ test('Config schema 暴露 volatile 字段、默认值与中文说明', () => {
   assert.equal(resolved.thinkingNarration, true)
   assert.deepEqual(resolved.hiddenModelIds, [])
   assert.equal(resolved.permissionMode, 'ask_risky')
-  assert.equal(resolved.checkinEnabled, true)
+  assert.equal(resolved.checkinEnabled, false)
+  assert.equal(resolved.creditEnabled, false)
   assert.equal(resolved.checkinHour, 8)
   assert.equal(resolved.checkinMinute, 10)
   assert.equal(resolved.checkinCookie, '')

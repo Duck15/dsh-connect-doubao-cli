@@ -81,7 +81,8 @@ dsh plugin --profile desktop remove dsh-connect-doubao-cli
 | 模型目录 | `modelRefreshMinutes` | `10` | 模型目录缓存有效期（1–1440 分钟） |
 | 模型目录 | `defaultContextWindow` | `256000` | CLI 不上报上下文窗口，目录统一用该值 |
 | 模型目录 | `defaultMaxTokens` | `32768` | CLI 不上报最大输出，目录统一用该值 |
-| 自动签到 | `checkinEnabled` | `true` | 每日自动签到领取豆包「天天领额度」活动的签到额度 |
+| 自动签到 | `checkinEnabled` | `false` | 每日自动签到领取豆包「天天领额度」活动的签到额度（默认关闭，接口调用有风控风险） |
+| 自动签到 | `creditEnabled` | `false` | 每 10 分钟后台刷新账号剩余积分（默认关闭，接口调用有风控风险；仍可手动刷新） |
 | 自动签到 | `checkinHour` | `8` | 每日签到时刻（北京时间，小时 0–23） |
 | 自动签到 | `checkinMinute` | `10` | 每日签到时刻（分钟 0–59） |
 | 自动签到 | `checkinCookie` | `''` | 手动指定的 doubao.com 登录 Cookie（含 `sessionid=...`）；留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态；直连模式优先复用本机豆包 CLI 登录态，此 Cookie 作为扫码登录前的回退来源 |
@@ -143,7 +144,7 @@ npm test
 - **展示位置**：设置页状态条（「积分 N（更新时间）」+「刷新积分」按钮），以及聊天页输入框右侧的积分角标（仅在当前会话选中「豆包 CLI」或其 vision 路由的模型时渲染）。
 - **数据来源**：用登录 Cookie 直调豆包订阅概览接口 `POST /alice/commerce/sale/subscription/overview/`（body `{"product_line":"membership"}`），取 `data.quota_balance_overview.total_remaining_amount` 作为账号剩余可用积分（与网页版余额一致，例如 143）。该接口只要求登录 Cookie，不需要 `msToken` / `a_bogus` 签名，也不依赖无头浏览器；当日签到结果里的 `totalAmount` 是累计获得额度，不再用作积分显示。
 - **Cookie 来源**：与自动签到一致——优先用配置的 `checkinCookie`，留空时自动读取本机豆包工作桌面端 / Chromium 浏览器的登录态。
-- **缓存与刷新**：本地积分缓存 `credit-state.json`（TTL 10 分钟）；插件启动约 8 秒后自动刷新一次，之后每 10 分钟后台刷新；聊天页角标挂载时读取状态接口，并每 10 分钟重新拉取。点「刷新积分」会忽略缓存有效期，并发调用复用同一个进行中的读取任务。剩余积分为 0 时正常显示 `积分 0`；读取失败时保留旧值并记录错误，从未成功读取过则角标不显示。
+- **缓存与刷新**：本地积分缓存 `credit-state.json`（TTL 10 分钟）；`creditEnabled` 默认关闭，开启后插件启动约 8 秒自动刷新一次，之后每 10 分钟后台刷新（接口调用有风控风险，默认不自启用）；聊天页角标挂载时读取状态接口，并每 10 分钟重新拉取。点「刷新积分」会忽略缓存有效期，并发调用复用同一个进行中的读取任务。剩余积分为 0 时正常显示 `积分 0`；读取失败时保留旧值并记录错误，从未成功读取过则角标不显示。
 - **落盘**：`$DSH_HOME/connect-doubao-cli/credit-state.json`（权限 0600），与签到状态同目录。
 
 ## 超时与报错
